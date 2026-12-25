@@ -301,7 +301,7 @@ struct SendBox: View {
                 if !Pixelmator.isInstalled { sending = false }
             }
             .disabled(studio.comp.isEmpty || sending)
-            .help(Pixelmator.isInstalled ? "300 dpi. A copy is kept in Pictures › ClipDisc." : "Pixelmator Pro isn’t installed. Export a layered PSD instead.")
+            .help(Pixelmator.isInstalled ? "300 dpi. A copy is kept in Pictures › HOLE ERTH." : "Pixelmator Pro isn’t installed. Export a layered PSD instead.")
             PaperLine()
             HStack(alignment: .top) {
                 Text(note ?? arrives).ink(14)

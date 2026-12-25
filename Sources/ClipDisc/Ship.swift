@@ -213,9 +213,9 @@ enum Ship {
 
     // MARK: Files
 
-    /// Where sent boards are kept: Pictures/ClipDisc.
+    /// Where sent boards are kept: Pictures/HOLE ERTH.
     static var folder: URL {
-        let u = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask)[0].appendingPathComponent("ClipDisc", isDirectory: true)
+        let u = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask)[0].appendingPathComponent("HOLE ERTH", isDirectory: true)
         try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
         return u
     }
@@ -316,7 +316,7 @@ enum Pixelmator {
     }
 
     /// The page as a layered document: paper and pictures from a PSD, then the slogans as live text on top.
-    /// The PSD is kept in Pictures/ClipDisc.
+    /// The PSD is kept in Pictures/HOLE ERTH.
     @MainActor static func send(_ comp: Composition, done: @escaping @MainActor (String) -> Void) {
         guard isInstalled else { alert("Pixelmator Pro isn’t installed", "Use Export › Layered PSD to open the page in another editor."); return }
         let url = Ship.uniqueURL(in: Ship.folder, base: comp.name, ext: "psd")
@@ -336,8 +336,8 @@ enum Pixelmator {
                     alert("Slogans went in as pictures, not text", err!)
                     done("Sent as layers")
                 } else if let err {
-                    alert("Pixelmator Pro didn’t finish", "The layers are in \(url.lastPathComponent) in Pictures › ClipDisc.\n\n\(err)")
-                    done("Saved to Pictures › ClipDisc")
+                    alert("Pixelmator Pro didn’t finish", "The layers are in \(url.lastPathComponent) in Pictures › HOLE ERTH.\n\n\(err)")
+                    done("Saved to Pictures › HOLE ERTH")
                 } else {
                     done("Sent to Pixelmator")
                 }
