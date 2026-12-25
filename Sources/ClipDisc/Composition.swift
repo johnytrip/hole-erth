@@ -365,8 +365,6 @@ struct VectorArt {
         }
         return (buf, w, h)
     }
-
-    var rectCount: Int { shapes.reduce(0) { $0 + $1.rects.count } }
 }
 
 // MARK: - Rendering & export
@@ -712,10 +710,6 @@ final class Studio: ObservableObject {
     func editSelected(_ name: String, _ f: (inout Layer) -> Void) {
         let ids = selection
         edit(name) { c in for i in c.layers.indices where ids.contains(c.layers[i].id) { f(&c.layers[i]) } }
-    }
-    func liveSelected(_ f: (inout Layer) -> Void) {
-        let ids = selection
-        live { c in for i in c.layers.indices where ids.contains(c.layers[i].id) { f(&c.layers[i]) } }
     }
 
     // Persistence

@@ -71,19 +71,6 @@ enum MeaningVocabulary {
     dreams, wishes, goals, attention, listening, watching, hiding, searching, growing up, going home, falling, flying high
     """.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
 
-    /// Subjects close enough to count as "the same thing" when looking for other things.
-    static let kin: [String: [String]] = {
-        let groups: [[String]] = [["cat", "kitten"], ["dog", "puppy"], ["horse", "pony"], ["cow", "bull"], ["chicken", "rooster", "chick"],
-                                  ["bear", "teddy bear"], ["fish", "goldfish"], ["man", "old man", "boy", "businessman"],
-                                  ["woman", "old woman", "girl"], ["baby", "children"], ["star", "stars"], ["leaf", "leaves"],
-                                  ["eye", "eyes"], ["hand", "hands"], ["car", "sports car", "vintage car", "taxi", "police car"],
-                                  ["airplane", "jet"], ["boat", "ship", "sailboat"], ["money", "coins", "banknotes", "dollar sign"],
-                                  ["computer", "monitor", "keyboard"], ["clock", "alarm clock", "watch"], ["flower", "rose", "tulip", "daisy", "sunflower"]]
-        var m: [String: [String]] = [:]
-        for g in groups { for w in g { m[w] = g } }
-        return m
-    }()
-
     /// What stands against what. Read both ways; the first that fits counts. Every word is from the two lists above.
     static let opposites: [String: [String]] = {
         let pairs = """

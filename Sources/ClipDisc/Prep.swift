@@ -27,7 +27,6 @@ enum Prep {
                            size: Size(rawValue: d.string(forKey: sizeKey) ?? "") ?? .x1)
         }
         static func current(for item: ClipItem) -> Options { var o = current; if item.isWholePage { o.cutout = false }; return o }
-        var isOriginal: Bool { !cutout && size == .x1 }
     }
 
     /// Whole-pixel enlargement factor: pixels stay square and sharp, never smudged.

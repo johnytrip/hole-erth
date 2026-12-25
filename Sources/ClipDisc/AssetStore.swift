@@ -44,11 +44,6 @@ struct Vibe: Hashable, Codable, Identifiable, Comparable {
 enum ContentCategory {
     static let order = ["Animals", "People", "Nature", "Food", "Vehicles", "Buildings", "Objects", "Symbols & Signs",
                         "Ornaments", "Borders & Frames", "Typography", "Scenes & Screens", "Other"]
-    static let icons: [String: String] = [
-        "Animals": "pawprint", "People": "person.2", "Nature": "leaf", "Food": "fork.knife", "Vehicles": "car",
-        "Buildings": "building.2", "Objects": "cube", "Symbols & Signs": "star", "Ornaments": "seal",
-        "Borders & Frames": "square.dashed", "Typography": "textformat", "Scenes & Screens": "photo", "Other": "questionmark.square.dashed",
-    ]
 }
 
 // MARK: - Records

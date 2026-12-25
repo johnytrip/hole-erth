@@ -9,8 +9,7 @@ struct DiscArea: Identifiable, Hashable {
 }
 
 enum SidebarItem: Hashable {
-    case all, favorites, recent, animations, duplicates
-    case collection(UUID)
+    case all
     case area(String)
 }
 
@@ -208,10 +207,6 @@ final class Library: ObservableObject {
         if tags(i).contains(where: { $0.caseInsensitiveCompare(v.name) == .orderedSame }) { return 1 }
         return analysis(i.id)?.vibes[v.id] ?? 0
     }
-    func topVibes(_ i: ClipItem, limit: Int = 5) -> [(Vibe, Float)] {
-        Vibe.all.map { ($0, vibeScore(i, $0)) }.filter { $0.1 >= 0.45 }.sorted { $0.1 > $1.1 }.prefix(limit).map { $0 }
-    }
-    func duplicateCount(_ i: ClipItem) -> Int { duplicateIndex[i.id].map { duplicateGroups[$0].count } ?? 0 }
     func duplicates(of i: ClipItem) -> [ClipItem] {
         guard let g = duplicateIndex[i.id] else { return [] }
         return duplicateGroups[g].filter { $0 != i.id }.compactMap { itemsByID[$0] }
@@ -223,35 +218,11 @@ final class Library: ObservableObject {
         for i in scoped { counts[category(i), default: 0] += 1 }
         categoryCounts = ContentCategory.order.compactMap { c in counts[c].map { (c, $0) } }
     }
-    var subjectCounts: [(String, Int)] {
-        guard categories == ["Animals"] else { return [] }
-        var counts: [String: Int] = [:]
-        for i in scoped where category(i) == "Animals" { counts[subject(i) ?? "Other", default: 0] += 1 }
-        let order = SubjectClassifier.order + ["Other"]
-        return counts.sorted { (order.firstIndex(of: $0.key) ?? 99) < (order.firstIndex(of: $1.key) ?? 99) }
-    }
-    var vibeCounts: [Vibe: Int] {
-        var r: [Vibe: Int] = [:]
-        let t = Float(vibeStrength)
-        for i in scoped { for v in Vibe.all where vibeScore(i, v) >= t { r[v, default: 0] += 1 } }
-        return r
-    }
 
     var selectedItem: ClipItem? { selection.flatMap { anyItem($0) } }
-    var animationCount: Int { items.filter(\.isAnimated).count }
-    var availableFormats: [ImageFormat] { let have = Set(items.map(\.format)); return ImageFormat.allCases.filter { have.contains($0) } }
-    var favoriteCount: Int { user.data.favorites.filter { itemsByID[$0] != nil }.count }
-    var collections: [AssetCollection] { user.data.collections }
-    var recentItems: [ClipItem] { user.data.recent.compactMap { itemsByID[$0] } }
-    var allTags: [String] { Array(Set(user.data.tags.values.flatMap { $0 })).sorted() }
 
     // MARK: User data
 
-    func isFavorite(_ i: ClipItem) -> Bool { user.data.favorites.contains(i.id) }
-    func toggleFavorite(_ i: ClipItem) {
-        user.update { d in if let k = d.favorites.firstIndex(of: i.id) { d.favorites.remove(at: k) } else { d.favorites.append(i.id) } }
-        userChanged()
-    }
     func noteUsed(_ id: String) {
         user.update { d in d.recent.removeAll { $0 == id }; d.recent.insert(id, at: 0); d.recent = Array(d.recent.prefix(60)) }
         userChanged()
@@ -264,36 +235,6 @@ final class Library: ObservableObject {
     }
     func removeTag(_ tag: String, from i: ClipItem) {
         user.update { d in d.tags[i.id]?.removeAll { $0 == tag }; if d.tags[i.id]?.isEmpty == true { d.tags[i.id] = nil } }
-        userChanged()
-    }
-    func setCategory(_ c: String?, for i: ClipItem) {
-        user.update { $0.categoryOverrides[i.id] = c }
-        userChanged()
-    }
-    @discardableResult func newCollection(_ name: String, with ids: [String] = []) -> UUID {
-        let c = AssetCollection(name: name, items: ids)
-        user.update { $0.collections.append(c) }
-        userChanged()
-        return c.id
-    }
-    func addToCollection(_ cid: UUID, ids: [String]) {
-        user.update { d in
-            guard let k = d.collections.firstIndex(where: { $0.id == cid }) else { return }
-            for id in ids where !d.collections[k].items.contains(id) { d.collections[k].items.append(id) }
-        }
-        userChanged()
-    }
-    func removeFromCollection(_ cid: UUID, id: String) {
-        user.update { d in if let k = d.collections.firstIndex(where: { $0.id == cid }) { d.collections[k].items.removeAll { $0 == id } } }
-        userChanged()
-    }
-    func renameCollection(_ cid: UUID, _ name: String) {
-        user.update { d in if let k = d.collections.firstIndex(where: { $0.id == cid }) { d.collections[k].name = name } }
-        userChanged()
-    }
-    func deleteCollection(_ cid: UUID) {
-        if sidebar == .collection(cid) { sidebar = .all }
-        user.update { $0.collections.removeAll { $0.id == cid } }
         userChanged()
     }
     private func userChanged() { userGeneration += 1; refilter() }
@@ -314,34 +255,17 @@ final class Library: ObservableObject {
         query = q
         let either = searchText.contains(",")
         meaningScores = useMeaning ? rankMeaning() : [:]
-        let favs = Set(user.data.favorites)
         let t = Float(vibeStrength)
-        var collectionItems: [String]?
-        if case .collection(let cid) = sidebar { collectionItems = user.data.collections.first { $0.id == cid }?.items ?? [] }
-        let collSet = collectionItems.map(Set.init)
 
         var base: [ClipItem]
         if let sim = similarTo, let ref = itemsByID[sim] {
             base = explore(ref, limit: 150)
         } else {
-            switch sidebar {
-            case .recent: base = recentItems
-            case .duplicates: base = duplicateGroups.flatMap { $0 }.compactMap { itemsByID[$0] }
-            case .collection: base = (collectionItems ?? []).compactMap { itemsByID[$0] }
-            default: base = items
-            }
+            base = items
         }
         var s = base.filter { i in
-            if sidebar != .duplicates && isJunk(i) { return false }
-            if similarTo == nil {
-                switch sidebar {
-                case .favorites: if !favs.contains(i.id) { return false }
-                case .animations: if !i.isAnimated { return false }
-                case .area(let a): if i.area != a { return false }
-                case .collection: if collSet?.contains(i.id) != true { return false }
-                default: break
-                }
-            }
+            if isJunk(i) { return false }
+            if similarTo == nil, case .area(let a) = sidebar, i.area != a { return false }
             if !formats.isEmpty && !formats.contains(i.format) { return false }
             if !sizeFilter.matches(i) || !colorFilter.matches(i) { return false }
             for v in vibeFilters where vibeScore(i, v) < t { return false }
@@ -367,7 +291,7 @@ final class Library: ObservableObject {
         if useMeaning && similarTo == nil {
             let sc = meaningScores
             s.sort { (sc[$0.id] ?? -9) > (sc[$1.id] ?? -9) }
-        } else if similarTo == nil && sidebar != .recent && sidebar != .duplicates { sort(&s) }
+        } else if similarTo == nil { sort(&s) }
         scoped = s
         countCategories()
         // With meaning on, the category and subject bars are replaced by word chips, so their picks don't apply.
@@ -436,48 +360,6 @@ final class Library: ObservableObject {
         }
         let dup = Set(duplicates(of: ref).map(\.id))
         return scored.filter { !dup.contains($0.0.id) }.sorted { $0.1 > $1.1 }.prefix(limit).map(\.0)
-    }
-
-    /// Pictures that would sit well next to what's already in a composition: similar vibe and palette,
-    /// but a different subject, so suggestions add variety rather than repeat.
-    func complements(forUsed used: [String], pool: [ClipItem]? = nil, limit: Int = 12, jitter: UInt64 = 0) -> [ClipItem] {
-        let usedItems = used.compactMap { itemsByID[$0] }
-        let candidates = (pool ?? items).filter { !used.contains($0.id) }
-        guard !usedItems.isEmpty else {
-            var g = SeededRandom(seed: jitter | 1)
-            return Array(candidates.shuffled(using: &g).prefix(limit))
-        }
-        var profile = [Float](repeating: 0, count: Vibe.all.count)
-        for u in usedItems { for (k, v) in vibeVector(u).enumerated() { profile[k] += v / Float(usedItems.count) } }
-        let usedSubjects = Set(usedItems.compactMap { subject($0) })
-        let usedWords = Set(usedItems.compactMap { subjectWord[$0.id] })
-        let usedHSB = usedItems.compactMap { analysis($0.id)?.paletteHSB.prefix(3) }.flatMap { $0 }
-        let usedDup = Set(usedItems.flatMap { duplicates(of: $0).map(\.id) })
-        var g = SeededRandom(seed: jitter | 1)
-        func paletteMatch(_ i: ClipItem) -> Float {
-            guard let p = analysis(i.id)?.paletteHSB.prefix(3), !p.isEmpty, !usedHSB.isEmpty else { return 0.5 }
-            var total: Float = 0
-            for c in p {
-                let best = usedHSB.map { u -> Float in
-                    let dh = min(abs(c[0] - u[0]), 360 - abs(c[0] - u[0])) / 180 * min(c[1], u[1])
-                    return dh * 0.6 + abs(c[1] - u[1]) * 0.25 + abs(c[2] - u[2]) * 0.15
-                }.min() ?? 1
-                total += 1 - min(1, best * 2)
-            }
-            return total / Float(p.count)
-        }
-        let scored = candidates.filter { !usedDup.contains($0.id) }.map { i -> (ClipItem, Float) in
-            var s = 0.5 * Self.cosine(profile, vibeVector(i)) + 0.3 * paletteMatch(i)
-            if let sim = similarity {
-                let v = usedItems.compactMap { sim.similarity($0.id, i.id) }
-                if !v.isEmpty { s += 0.2 * v.reduce(0, +) / Float(v.count) }
-            }
-            if let sub = subject(i), usedSubjects.contains(sub) { s -= 0.12 }
-            if let w = subjectWord[i.id], usedWords.contains(w) { s -= 0.12 }
-            if jitter != 0 { s += Float.random(in: 0...0.12, using: &g) }
-            return (i, s)
-        }
-        return scored.sorted { $0.1 > $1.1 }.prefix(limit).map(\.0)
     }
 
     // MARK: Opening discs
@@ -721,22 +603,13 @@ final class Library: ObservableObject {
 
     func exportShown(asPNG: Bool) { export(filtered, asPNG: asPNG, title: "Export \(filtered.count) images") }
 
-    func exportCollection(_ cid: UUID) {
-        guard let c = collections.first(where: { $0.id == cid }) else { return }
-        export(c.items.compactMap { itemsByID[$0] }, asPNG: nil, title: "Export collection “\(c.name)”", folder: c.name)
-    }
-
     /// asPNG nil = both originals and PNG previews.
-    func export(_ list: [ClipItem], asPNG: Bool?, title: String, folder: String? = nil) {
+    func export(_ list: [ClipItem], asPNG: Bool?, title: String) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
         panel.prompt = "Export Here"
         panel.message = title + (asPNG == true ? " as PNG" : asPNG == false ? " in their original formats" : " (originals + PNG copies)")
-        guard panel.runModal() == .OK, var dir = panel.url else { return }
-        if let folder {
-            dir = dir.appendingPathComponent(folder.replacingOccurrences(of: "/", with: "-"), isDirectory: true)
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        }
+        guard panel.runModal() == .OK, let dir = panel.url else { return }
         isScanning = true; status = "Exporting…"; progress = 0
         Task.detached {
             var used = Set<String>()
