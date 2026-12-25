@@ -1,12 +1,15 @@
 import Foundation
 import CoreGraphics
 import ImageIO
+import AppKit
+import PDFKit
 
 enum ImageFormat: String, CaseIterable, Identifiable, Codable {
     case gif = "GIF", pcx = "PCX", bmp = "BMP", ico = "ICO", jpeg = "JPEG", png = "PNG"
     case tiff = "TIFF", tga = "TGA", fli = "FLI", flc = "FLC", wmf = "WMF", eps = "EPS"
+    case pdf = "PDF", psd = "PSD", svg = "SVG", webp = "WEBP", heic = "HEIC"
     var id: String { rawValue }
-    var isVector: Bool { self == .wmf || self == .eps }
+    var isVector: Bool { [.wmf, .eps, .pdf, .svg].contains(self) }
     var isAnimationFormat: Bool { self == .fli || self == .flc }
     /// Formats macOS can't open on its own; exported as PNG instead.
     var needsConversion: Bool { [.pcx, .fli, .flc, .tga, .wmf, .eps].contains(self) }
@@ -26,12 +29,21 @@ enum ImageFormat: String, CaseIterable, Identifiable, Codable {
         case "flc": return .flc
         case "wmf": return .wmf
         case "eps", "epsf", "epi": return .eps
+        case "pdf": return .pdf
+        case "psd": return .psd
+        case "svg": return .svg
+        case "webp": return .webp
+        case "heic", "heif": return .heic
         default: return nil
         }
     }
 
     static let candidateExtensions: Set<String> =
-        ["gif", "pcx", "bmp", "dib", "rle", "ico", "jpg", "jpeg", "png", "tif", "tiff", "tga", "fli", "flc", "wmf", "eps", "epsf", "epi"]
+        ["gif", "pcx", "bmp", "dib", "rle", "ico", "jpg", "jpeg", "png", "tif", "tiff", "tga", "fli", "flc", "wmf", "eps", "epsf", "epi", "psd", "svg", "webp", "heic", "heif"]
+    /// On this Mac PDFs too, page by page. On archive.org they are mostly manuals and copies of scans.
+    static let localExtensions = candidateExtensions.union(["pdf"])
+    /// Formats whose size can't be read from the first few bytes.
+    static let readWhole: Set<String> = ["pdf", "psd", "svg", "webp", "heic", "heif"]
 
     /// Identifies the format from file contents (extensions on these discs are unreliable).
     static func sniff(_ d: Data, ext: String) -> ImageFormat? {
@@ -47,7 +59,12 @@ enum ImageFormat: String, CaseIterable, Identifiable, Codable {
         if d.count >= 128, b[5] == 0xAF, b[4] == 0x11 { return .fli }
         if d.count >= 128, b[5] == 0xAF, b[4] == 0x12 { return .flc }
         if ext == "tga", [0, 1, 2, 3, 9, 10, 11].contains(b[2]) { return .tga }
+        if Array(b[0..<4]) == Array("8BPS".utf8) { return .psd }
+        if Array(b[0..<4]) == Array("RIFF".utf8), Array(b[8..<12]) == Array("WEBP".utf8) { return .webp }
+        if Array(b[4..<8]) == Array("ftyp".utf8), ["heic", "heix", "heim", "heis", "hevc", "hevx", "mif1", "msf1"].contains(String(decoding: b[8..<12], as: UTF8.self)) { return .heic }
+        if d.prefix(1024).range(of: Data("%PDF-".utf8)) != nil, !["eps", "epsf", "epi"].contains(ext) { return .pdf }
         if WMFRenderer.isWMF(d) { return .wmf }
+        if d.prefix(4096).range(of: Data("<svg".utf8)) != nil { return .svg }
         if EPSPreview.isEPS(d), ["eps", "epsf", "epi"].contains(ext) { return .eps }
         return nil
     }
@@ -72,6 +89,9 @@ enum ImageDecoder {
         case .eps:
             guard let img = EPSPreview.preview(d) else { return nil }
             return ImageInfo(width: img.width, height: img.height, colors: nil)
+        case .pdf, .svg:
+            guard let s = format == .pdf ? Paper.size(d) : SVGPicture.size(d) else { return nil }
+            return ImageInfo(width: max(1, Int(s.width.rounded())), height: max(1, Int(s.height.rounded())), colors: nil)
         case .gif:
             guard d.count >= 13 else { return nil }
             let w = Int(d[6]) | Int(d[7]) << 8, h = Int(d[8]) | Int(d[9]) << 8
@@ -92,8 +112,9 @@ enum ImageDecoder {
             } else if let depth = props[kCGImagePropertyDepth] as? Int {
                 colors = depth >= 24 ? 1 << 24 : 1 << min(depth, 24)
             }
-            // ICO files hold several sizes of one icon, not animation frames.
-            return ImageInfo(width: w, height: h, colors: colors, frames: format == .ico ? 1 : max(1, CGImageSourceGetCount(src)))
+            // ICO files hold several sizes of one icon, not animation frames; the others here are shown as one picture.
+            let one = [.ico, .psd, .webp, .heic].contains(format), turned = (props[kCGImagePropertyOrientation] as? Int ?? 1) > 4
+            return ImageInfo(width: turned ? h : w, height: turned ? w : h, colors: colors, frames: one ? 1 : max(1, CGImageSourceGetCount(src)))
         }
     }
 
@@ -106,6 +127,8 @@ enum ImageDecoder {
         case .wmf: return WMFRenderer.rasterize(d)
         case .ico where ICODecoder.decode(d) != nil: return ICODecoder.decode(d)
         case .eps: return EPSPreview.preview(d)
+        case .pdf: return Paper.draw(d)
+        case .svg: return SVGPicture.draw(d)
         default:
             guard let src = CGImageSourceCreateWithData(d as CFData, nil) else { return nil }
             // ICO files hold several sizes; pick the largest.
@@ -118,8 +141,82 @@ enum ImageDecoder {
                        w * h > bestArea { bestArea = w * h; best = i }
                 }
             }
+            // Photos from a phone lie on their side, with a note saying which way is up.
+            if let p = CGImageSourceCopyPropertiesAtIndex(src, best, nil) as? [CFString: Any], (p[kCGImagePropertyOrientation] as? Int ?? 1) > 1,
+               let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int,
+               let up = CGImageSourceCreateThumbnailAtIndex(src, best, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                                                        kCGImageSourceThumbnailMaxPixelSize: max(w, h)] as CFDictionary) { return up }
             return CGImageSourceCreateImageAtIndex(src, best, nil)
         }
+    }
+}
+
+// MARK: - PDF and SVG
+
+/// PDFs: every page is a picture of its own.
+enum Paper {
+    static let maxSide: CGFloat = 2400
+
+    private static func page(_ d: Data) -> CGPDFPage? {
+        CGDataProvider(data: d as CFData).flatMap { CGPDFDocument($0) }.flatMap { $0.isUnlocked ? $0.page(at: 1) : nil }
+    }
+    private static func size(_ p: CGPDFPage) -> CGSize {
+        let b = p.getBoxRect(.cropBox)
+        return p.rotationAngle % 180 == 0 ? b.size : CGSize(width: b.height, height: b.width)
+    }
+    static func size(_ d: Data) -> CGSize? { page(d).map { size($0) }.flatMap { $0.width >= 1 && $0.height >= 1 ? $0 : nil } }
+
+    static func draw(_ d: Data) -> CGImage? {
+        guard let p = page(d) else { return nil }
+        let s = size(p)
+        guard s.width >= 1, s.height >= 1 else { return nil }
+        let k = maxSide / max(s.width, s.height), w = max(1, Int((s.width * k).rounded())), h = max(1, Int((s.height * k).rounded()))
+        guard let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        c.setFillColor(CGColor(gray: 1, alpha: 1)); c.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        c.interpolationQuality = .high
+        c.scaleBy(x: k, y: k)
+        // getDrawingTransform turns the page and never enlarges, so it gets a box of the page's own size.
+        c.concatenate(p.getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: s), rotate: 0, preserveAspectRatio: true))
+        c.clip(to: p.getBoxRect(.cropBox))
+        c.drawPDFPage(p)
+        return c.makeImage()
+    }
+
+    static func count(_ url: URL) -> Int {
+        guard let d = CGPDFDocument(url as CFURL), d.isUnlocked else { return 0 }
+        return d.numberOfPages
+    }
+
+    /// One page as a small PDF of its own, still drawn in lines.
+    static func single(_ url: URL, page n: Int) throws -> Data {
+        let bad = ArchiveError("Page \(n + 1) of “\(url.lastPathComponent)” couldn’t be read.")
+        guard let doc = PDFDocument(url: url), let p = doc.page(at: n) else { throw bad }
+        if doc.pageCount == 1 { return try Data(contentsOf: url) }
+        let one = PDFDocument()
+        one.insert(p, at: 0)
+        guard let d = one.dataRepresentation() else { throw bad }
+        return d
+    }
+}
+
+enum SVGPicture {
+    private static func image(_ d: Data) -> NSImage? {
+        guard let i = NSImage(data: d), i.isValid, i.size.width > 0, i.size.height > 0, i.size.width.isFinite, i.size.height.isFinite else { return nil }
+        return i
+    }
+    static func size(_ d: Data) -> CGSize? { image(d)?.size }
+
+    static func draw(_ d: Data) -> CGImage? {
+        guard let i = image(d) else { return nil }
+        let k = 1600 / max(i.size.width, i.size.height), w = max(1, Int((i.size.width * k).rounded())), h = max(1, Int((i.size.height * k).rounded()))
+        guard let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: false)
+        i.draw(in: NSRect(x: 0, y: 0, width: w, height: h))
+        return c.makeImage()
     }
 }
 

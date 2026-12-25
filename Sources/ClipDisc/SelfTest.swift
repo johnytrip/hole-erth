@@ -9,9 +9,44 @@ enum SelfTest {
     static func runIfRequested() {
         let a = CommandLine.arguments
         if let i = a.firstIndex(of: "--remote-lib"), a.count > i + 1 { MainActor.assumeIsolated { libraryRemoteTest(a[i + 1]) }; exit(0) }
-        if a.contains("--search") { searchTest(); exit(0) }
+        if let i = a.firstIndex(of: "--ship-test"), a.count > i + 2 { shipTest(disc: a[i + 1], out: a[i + 2], base: a.count > i + 3 ? a[i + 3] : nil); exit(0) }
+        if let i = a.firstIndex(of: "--prep-test"), a.count > i + 2 { prepTest(disc: a[i + 1], out: a[i + 2], names: Array(a[(i + 3)...])); exit(0) }
+        if let i = a.firstIndex(of: "--font-test"), a.count > i + 1 { MainActor.assumeIsolated { fontTest(out: a[i + 1]) }; exit(0) }
+        if let i = a.firstIndex(of: "--pixelmator-test"), a.count > i + 1 { MainActor.assumeIsolated { pixelmatorTest(out: a[i + 1], count: a.count > i + 2 ? Int(a[i + 2]) ?? 12 : 12) }; exit(0) }
+        if a.contains("--meaning-setup") { meaningSetup(); exit(0) }
+        if let i = a.firstIndex(of: "--scroll-test"), a.count > i + 2 { MainActor.assumeIsolated { scrollTest(link: a[i + 1], base: a[i + 2]) }; exit(0) }
+        if let i = a.firstIndex(of: "--remote-timing"), a.count > i + 1 { remoteTiming(a[i + 1]); exit(0) }
+        if let i = a.firstIndex(of: "--meaning-remote"), a.count > i + 3 { MainActor.assumeIsolated { meaningRemoteTest(link: a[i + 1], base: a[i + 2], query: a[i + 3]) }; exit(0) }
+        if let i = a.firstIndex(of: "--disc-test"), a.count > i + 3 { MainActor.assumeIsolated { discTest(base: a[i + 1], id: a[i + 2], word: a[i + 3]) } }
+        if let i = a.firstIndex(of: "--look-test"), a.count > i + 1 { MainActor.assumeIsolated { lookTest(base: a[i + 1]) } }
+        if let i = a.firstIndex(of: "--shell-test"), a.count > i + 1 { MainActor.assumeIsolated { shellTest(base: a[i + 1]) } }
+        if let i = a.firstIndex(of: "--click-test"), a.count > i + 3 { MainActor.assumeIsolated { clickTest(disc: a[i + 1], base: a[i + 2], out: a[i + 3]) } }
+        if let i = a.firstIndex(of: "--embed-words"), a.count > i + 1, let m = MeaningModel.shared {      // reads words, one a line; writes their meanings
+            let w = ((try? String(contentsOfFile: a[i + 1], encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+            var out: [String: [Double]] = [:]; for x in w { out[x] = m.embed(concept: x)?.map(Double.init) }
+            try? JSONSerialization.data(withJSONObject: out).write(to: URL(fileURLWithPath: a[i + 1] + ".json")); exit(0)
+        }
+        if let i = a.firstIndex(of: "--match-words"), a.count > i + 1, let m = MeaningModel.shared {     // word=folder ...: which saved pictures pass
+            let t = Date(); _ = Dig.Match.of("warm up", m); print(String(format: "everyday things ready in %.2f s", Date().timeIntervalSince(t)))
+            for x in a[(i + 1)...] {
+                let p = x.split(separator: "=", maxSplits: 1).map(String.init)
+                guard p.count == 2, let match = Dig.Match.of(p[0], m) else { continue }
+                var yes: [Int] = [], all = 0
+                for f in (try? FileManager.default.contentsOfDirectory(atPath: p[1])) ?? [] where f.hasSuffix(".json") {
+                    guard let d = try? Data(contentsOf: URL(fileURLWithPath: p[1] + "/" + f)), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let v = o["v"] as? [Double] else { continue }
+                    all += 1; if match.shows(v.map(Float.init)) { yes.append(Int(f.dropLast(5)) ?? 0) }
+                }
+                print(p[0], "passes", yes.count, "of", all, "| others:", match.others.count)
+            }
+            exit(0)
+        }
+        if let i = a.firstIndex(of: "--dig-test"), a.count > i + 4 { digTest(a[i + 1], a[i + 2], Int(a[i + 3]) ?? 18, a[i + 4]); exit(0) }
+        if let i = a.firstIndex(of: "--render-piles"), a.count > i + 3 { MainActor.assumeIsolated { renderPiles(disc: a[i + 1], base: a[i + 2], out: a[i + 3]) }; exit(0) }
+        if let i = a.firstIndex(of: "--render-shell"), a.count > i + 3 { MainActor.assumeIsolated { renderShell(disc: a[i + 1], base: a[i + 2], out: a[i + 3]) }; exit(0) }
+        if let i = a.firstIndex(of: "--meaning-lib"), a.count > i + 2 { MainActor.assumeIsolated { meaningLibraryTest(disc: a[i + 1], base: a[i + 2], queries: Array(a[(i + 3)...])) }; exit(0) }
+        if let i = a.firstIndex(of: "--meaning-test"), a.count > i + 2 { meaningTest(disc: a[i + 1], out: a[i + 2], queries: Array(a[(i + 3)...])); exit(0) }
+        if let i = a.firstIndex(of: "--meaning-words") { meaningWords(Array(a[(i + 1)...])); exit(0) }
         if let i = a.firstIndex(of: "--giftest") { gifTest(Array(a[(i + 1)...])); exit(0) }
-        if let i = a.firstIndex(of: "--render-search"), a.count > i + 1 { MainActor.assumeIsolated { renderSearch(to: a[i + 1], words: a.count > i + 2 ? a[i + 2] : "") }; exit(0) }
         if let i = a.firstIndex(of: "--remote"), a.count > i + 1 { remoteTest(a[i + 1], fetch: a.count > i + 2 ? Int(a[i + 2]) ?? 6 : 6); exit(0) }
         guard let i = a.firstIndex(of: "--selftest"), a.count > i + 2 else { return }
         let root = URL(fileURLWithPath: a[i + 1]), out = URL(fileURLWithPath: a[i + 2])
@@ -250,56 +285,6 @@ enum SelfTest {
         if let first = look.first, let item = lib.itemsByID[first.id] { print("  e.g. \(item.name) \(item.width)×\(item.height) \(item.format.rawValue) “\(item.description)” saved \(item.savedDate ?? "?") → \(lib.category(item))") }
     }
 
-    /// `--search`: exercises archive.org search across collections, filters, sorting and paging.
-    static func searchTest() {
-        func show(_ label: String, _ q: String, _ scope: ArchiveScope, decade: Int? = nil, sort: ArchiveSort = .best, page: Int = 1) -> [ArchiveHit] {
-            let t = Date()
-            do {
-                let r = try ArchiveOrg.search(q, scope: scope, decade: decade, sort: sort, page: page)
-                let browsable = r.hits.filter(\.browsable).count
-                print("\(label): \(r.total) found, \(r.hits.count) on page \(page), \(browsable) browsable, \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
-                for h in r.hits.prefix(3) { print("   \(h.id) | \(h.title) | \(h.year ?? "-") | \(h.sizeText ?? "-") | \(h.browsable ? "ISO/ZIP" : "download only")") }
-                return r.hits
-            } catch { print("\(label): ERROR \(error.localizedDescription)"); return [] }
-        }
-        _ = show("clipart, popular", "", .clipart)
-        let p2 = show("clipart, page 2", "", .clipart, page: 2)
-        let p1 = (try? ArchiveOrg.search("", scope: .clipart, decade: nil, sort: .popular, page: 1).hits) ?? []
-        print("   pages overlap: \(Set(p1.map(\.id)).intersection(p2.map(\.id)).count)")
-        let ninetys = show("clipart 1990s, oldest", "", .clipart, decade: 1990, sort: .oldest)
-        print("   years in range: \(ninetys.allSatisfy { ($0.year.flatMap(Int.init) ?? 0) / 10 == 199 })")
-        _ = show("clipart words \"animals\"", "animals", .clipart)
-        let bbs = show("shareware \"dr cd-rom premium\"", "dr cd-rom premium", .shareware)
-        print("   finds your disc: \(bbs.contains { $0.id == "drcdrompremium" })")
-        _ = show("all CD-ROMs \"clip art\"", "clip art", .allDiscs, sort: .newest)
-        _ = show("odd input", "\"unclosed (( AND", .clipart)
-        _ = show("odd input 2", "cats OR -  dogs) title:x*", .clipart)
-        print("   cleaned: [\(ArchiveOrg.cleanQuery("\"unclosed (( AND"))] [\(ArchiveOrg.cleanQuery("\"clip art\" NOT dogs"))]")
-        let opened = ArchiveOrg.openedDiscs()
-        print("opened before: \(opened.count): \(opened.map(\.id).joined(separator: ", "))")
-    }
-
-    /// `--render-search <png> [words]`: draws the archive.org window offscreen once results and covers load.
-    @MainActor static func renderSearch(to path: String, words: String) {
-        _ = NSApplication.shared
-        NSApp.setActivationPolicy(.prohibited)
-        URLCache.shared = URLCache(memoryCapacity: 32 << 20, diskCapacity: 256 << 20)
-        let lib = Library()
-        let view = ArchiveSheet(initialText: words).environmentObject(lib).frame(width: 860, height: 640)
-        let host = NSHostingView(rootView: view)
-        host.frame = NSRect(x: 0, y: 0, width: 860, height: 640)
-        let win = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        win.setFrameOrigin(NSPoint(x: -20000, y: -20000))
-        win.contentView = host
-        win.orderFrontRegardless()
-        RunLoop.main.run(until: Date().addingTimeInterval(9))
-        host.layoutSubtreeIfNeeded()
-        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { print("no bitmap"); return }
-        host.cacheDisplay(in: host.bounds, to: rep)
-        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
-        print("wrote \(path)")
-    }
-
     /// `--giftest <files or a disc>`: times every step a dropped picture goes through.
     static func gifTest(_ args: [String]) {
         var inputs: [(String, Data, String)] = []
@@ -340,5 +325,454 @@ enum SelfTest {
         }
         worst.sort { $0.0 > $1.0 }
         print("slowest:", worst.prefix(5).map { String(format: "%@ %.2f s", $0.1, $0.0) }.joined(separator: ", "))
+    }
+
+    /// `--meaning-setup`: downloads and prepares the meaning model through the app's own installer.
+    static func meaningSetup() {
+        let t0 = Date()
+        let done = Atomic(false)
+        let last = Atomic(-1)
+        Task.detached {
+            do {
+                try await MeaningSetup.install { p, s in
+                    let pct = Int(p * 100)
+                    if pct / 10 != last.get() / 10 { last.set(pct); print("  \(pct)% \(s)") }
+                }
+                print("installed in \(String(format: "%.0f", Date().timeIntervalSince(t0))) s at \(MeaningSetup.directory.path)")
+            } catch { print("INSTALL FAILED: \(error.localizedDescription)") }
+            done.set(true)
+        }
+        while !done.get() { RunLoop.main.run(until: Date().addingTimeInterval(0.2)) }
+    }
+
+    /// `--meaning-words a b …`: loads the model, tokenizes and embeds words, prints how they relate.
+    static func meaningWords(_ words: [String]) {
+        var t = Date()
+        guard let m = MeaningModel.shared else { print("model not available"); return }
+        print("loaded in \(String(format: "%.2f", Date().timeIntervalSince(t))) s, dim \(m.dim), image side \(m.side)")
+        t = Date()
+        let vs = words.map { m.embed(concept: $0) }
+        print("embedded \(words.count) concepts in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
+        for (i, a) in words.enumerated() {
+            let row = words.enumerated().map { j, b in String(format: "%@ %.2f", b, (vs[i].flatMap { x in vs[j].map { MeaningModel.dot(x, $0) } }) ?? -9) }
+            print("  \(a): " + row.joined(separator: "  "))
+        }
+    }
+
+    /// `--meaning-test <disc> <outdir> [queries…]`: embeds a disc, prints readings, runs searches, draws contact sheets.
+    static func meaningTest(disc: String, out: String, queries: [String]) {
+        let outURL = URL(fileURLWithPath: out)
+        try? FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
+        var t = Date()
+        let r = DiscScanner.scan(root: URL(fileURLWithPath: disc)) { _, _ in }
+        let items = r.items
+        print("scanned \(items.count) pictures in \(String(format: "%.1f", Date().timeIntervalSince(t))) s")
+        guard let model = MeaningModel.shared else { print("no model"); return }
+        let cache = outURL.appendingPathComponent("vectors.bin")
+        var vectors = AssetStore.readFeatures(cache)
+        let todo = items.filter { vectors[$0.id] == nil }
+        if !todo.isEmpty {
+            t = Date()
+            let lock = NSLock(); let next = Atomic(0)
+            var got: [String: [Float]] = [:]
+            DispatchQueue.concurrentPerform(iterations: 6) { _ in
+                while true {
+                    let k = next.increment() - 1
+                    guard k < todo.count else { break }
+                    autoreleasepool {
+                        guard let d = try? todo[k].loadData(), let cg = todo[k].decode(d), let v = model.embed(image: cg) else { return }
+                        lock.lock(); got[todo[k].id] = v; lock.unlock()
+                    }
+                }
+            }
+            vectors.merge(got) { a, _ in a }
+            AssetStore.writeFeatures(vectors, to: cache)
+            print("embedded \(got.count) of \(todo.count) pictures in \(String(format: "%.1f", Date().timeIntervalSince(t))) s")
+        }
+        t = Date()
+        WordSpace.shared.prepare()
+        print("word space ready: \(WordSpace.shared.isReady) in \(String(format: "%.1f", Date().timeIntervalSince(t))) s (\(MeaningVocabulary.shows.count) shows, \(MeaningVocabulary.ideas.count) ideas)")
+        let index = MeaningIndex(vectors: vectors, ids: items.map(\.id))
+        let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var g = SeededRandom(seed: 7)
+        let prior = WordSpace.shared.ideaPrior(index.matrix, count: index.count)
+        print("\nREADINGS (prior: \(prior != nil))")
+        let named = ["BAG_CAT.GIF", "MSWWAIT.ICO", "DOGFACE.GIF", "CHESHIRE.GIF", "SPIDERWE.GIF", "ANML046.GIF"]
+        let sample = named.compactMap { n in index.ids.first { byID[$0]?.name == n } } + index.ids.shuffled(using: &g).prefix(14)
+        for id in sample {
+            guard let it = byID[id], let v = index.vector(id) else { continue }
+            let rd = WordSpace.shared.readings(v, ideaPrior: prior)
+            let shows = rd.shows.map { String(format: "%@ %.0f%%", $0.0, $0.1 * 100) }.joined(separator: ", ")
+            let ideas = rd.ideas.map { String(format: "%@ %.0f%%", $0.0, $0.1 * 100) }.joined(separator: ", ")
+            print("  \(it.name) [\(it.description.prefix(50))]\n      shows: \(shows)\n      means: \(ideas)")
+        }
+        for q in queries {
+            t = Date()
+            let labels = MeaningQuery.concepts(in: q)
+            let zs = labels.compactMap { model.embed(concept: $0) }.map { MeaningIndex.zScores(index.scores($0)) }
+            var best = [Float](repeating: -9, count: index.count)
+            for z in zs { for i in 0..<index.count { best[i] = max(best[i], z[i]) } }
+            let order = best.indices.sorted { best[$0] > best[$1] }
+            let ms = Date().timeIntervalSince(t) * 1000
+            let above = best.filter { $0 >= 2.0 }.count
+            print("\nQUERY \"\(q)\" concepts \(labels) · \(String(format: "%.0f", ms)) ms · z≥2: \(above), z≥2.5: \(best.filter { $0 >= 2.5 }.count)")
+            for i in order.prefix(12) { let it = byID[index.ids[i]]!; print(String(format: "   %.2f  %@  %@", best[i], it.name, String(it.description.prefix(60)))) }
+            contactSheet(order.prefix(40).map { (byID[index.ids[$0]]!, best[$0]) }, to: outURL.appendingPathComponent("q-\(q.replacingOccurrences(of: " ", with: "_").prefix(30)).png"))
+        }
+    }
+
+    static func contactSheet(_ list: [(ClipItem, Float)], to url: URL) {
+        let cols = 8, cell = 150, rows = (list.count + cols - 1) / cols
+        guard rows > 0, let ctx = CGContext(data: nil, width: cols * cell, height: rows * cell, bitsPerComponent: 8, bytesPerRow: 0,
+                                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: cols * cell, height: rows * cell))
+        let ns = NSGraphicsContext(cgContext: ctx, flipped: false)
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ns
+        for (k, (item, z)) in list.enumerated() {
+            let x = (k % cols) * cell, y = (rows - 1 - k / cols) * cell
+            if let d = try? item.loadData(), let cg = item.decode(d) {
+                let s = min(Double(cell - 24) / Double(cg.width), Double(cell - 24) / Double(cg.height))
+                let w = Double(cg.width) * s, h = Double(cg.height) * s
+                ctx.interpolationQuality = s > 1 ? .none : .high
+                ctx.draw(cg, in: CGRect(x: Double(x) + (Double(cell) - w) / 2, y: Double(y) + 18 + (Double(cell - 20) - h) / 2, width: w, height: h))
+            }
+            let label = String(format: "%d %.1f %@", k + 1, z, item.baseName) as NSString
+            label.draw(at: NSPoint(x: x + 4, y: y + 3), withAttributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.darkGray])
+            ctx.setStrokeColor(CGColor(gray: 0.85, alpha: 1)); ctx.stroke(CGRect(x: x, y: y, width: cell, height: cell))
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        if let img = ctx.makeImage(), let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) {
+            CGImageDestinationAddImage(dest, img, nil); CGImageDestinationFinalize(dest)
+        }
+    }
+
+    /// `--meaning-lib <disc> <scratch> [queries…]`: drives the real Library (with its data in a scratch folder):
+    /// indexing, meaning search, concept chips, word chips, readings and the four directions.
+    @MainActor static func meaningLibraryTest(disc: String, base: String, queries: [String]) {
+        AssetStore.overrideBase = URL(fileURLWithPath: base, isDirectory: true)
+        let keys = ["lastRoot", "lastRemote", "lastFiles"]
+        let saved = keys.map { UserDefaults.standard.object(forKey: $0) }
+        defer { for (k, v) in zip(keys, saved) { if let v { UserDefaults.standard.set(v, forKey: k) } else { UserDefaults.standard.removeObject(forKey: k) } } }
+        let lib = Library()
+        let t0 = Date()
+        func spin(_ seconds: Double, until done: () -> Bool) {
+            let end = Date().addingTimeInterval(seconds)
+            while Date() < end && !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+        }
+        func t() -> String { String(format: "%5.1fs", Date().timeIntervalSince(t0)) }
+        func names(_ list: [ClipItem], _ n: Int = 10) -> String { list.prefix(n).map(\.baseName).joined(separator: " ") }
+        lib.open(URL(fileURLWithPath: disc))
+        spin(30) { !lib.isScanning }
+        print("\(t()) opened: \(lib.items.count) pictures, model installed: \(lib.meaningInstalled)")
+        spin(600) { !lib.isAnalyzing && lib.meaningReady && !lib.subjectWord.isEmpty }
+        print("\(t()) indexed: \(lib.meaningIndex?.count ?? 0) meaning vectors, subject words for \(lib.subjectWord.count)")
+        lib.sidebar = .all
+        let junk = lib.items.filter { lib.isJunk($0) }
+        print("junk left out: \(junk.count) — \(junk.prefix(30).map { "\($0.baseName) \($0.width)×\($0.height)" }.joined(separator: ", "))")
+        print("word chips (all): \(lib.wordChips.prefix(12).map { "\($0.0) \($0.1)" }.joined(separator: ", "))")
+        for q in queries {
+            let ts = Date()
+            lib.searchText = q
+            spin(15) { lib.meaningQuery?.text == q }
+            let ms = Date().timeIntervalSince(ts) * 1000
+            print("\n“\(q)” → \(lib.filtered.count) pictures in \(String(format: "%.0f", ms)) ms; concepts: \(lib.meaningQuery?.concepts.map(\.label) ?? [])")
+            print("   top: \(names(lib.filtered, 14))")
+            if (lib.meaningQuery?.concepts.count ?? 0) > 1 {
+                for k in 1..<(lib.meaningQuery?.concepts.count ?? 1) {
+                    lib.meaningFocus = k
+                    print("   only “\(lib.meaningQuery!.concepts[k].label)”: \(lib.filtered.count) → \(names(lib.filtered, 8))")
+                }
+                lib.meaningFocus = nil
+            }
+            print("   chips here: \(lib.wordChips.prefix(8).map { "\($0.0) \($0.1)" }.joined(separator: ", "))")
+        }
+        lib.searchText = "secret"
+        spin(10) { lib.meaningQuery?.text == "secret" }
+        print("\nsearching “secret” → \(lib.filtered.count) pictures; directions below ignore it")
+        for name in ["BAG_CAT.GIF", "CAT17.GIF", "MSWWAIT.ICO", "ANML046.GIF"] {
+            guard let item = lib.items.first(where: { $0.name == name }) else { continue }
+            let r = lib.readings(item)
+            print("\n\(name): shows \(r?.shows ?? []) · could mean \(r?.ideas ?? [])")
+            for mode in Explore.allCases {
+                lib.explore(from: item, mode)
+                print("   \(mode.title): \(lib.filtered.count) → \(names(lib.filtered, 9))")
+                if mode == .oppositeOf { print("      (shows: \(lib.filtered.prefix(6).map { lib.readings($0)?.shows.first ?? "?" }.joined(separator: ", ")))") }
+            }
+            lib.similarTo = nil
+        }
+        print("\nback from directions → \(lib.filtered.count) pictures for “\(lib.searchText)”")
+        if let item = lib.items.first(where: { $0.name == "BAG_CAT.GIF" }) {
+            lib.explore(from: item, .oppositeOf)
+            lib.searchText = "dog"
+            spin(10) { lib.meaningQuery?.text == "dog" }
+            print("typed “dog” while in Opposite Of → left it: \(lib.similarTo == nil), \(lib.filtered.count) pictures: \(names(lib.filtered, 8))")
+        }
+    }
+
+    /// `--meaning-remote <link> <scratch> <query>`: an online disc where only a few pictures are downloaded.
+    @MainActor static func meaningRemoteTest(link: String, base: String, query: String) {
+        AssetStore.overrideBase = URL(fileURLWithPath: base, isDirectory: true)
+        let lib = Library()
+        let t0 = Date()
+        func spin(_ seconds: Double, until done: () -> Bool) {
+            let end = Date().addingTimeInterval(seconds)
+            while Date() < end && !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.2)) }
+        }
+        func t() -> String { String(format: "%5.1fs", Date().timeIntervalSince(t0)) }
+        lib.openArchive(link)
+        spin(90) { !lib.isScanning }
+        spin(240) { lib.remoteNote == nil || lib.remoteNote!.hasPrefix("Showing") }
+        lib.sidebar = .all
+        print("\(t()) opened “\(lib.discTitle)”: \(lib.items.count) pictures, local \(lib.items.filter(\.isLocal).count), meaning ready: \(lib.meaningReady)")
+        let look = Array(lib.filtered.filter { !$0.isLocal }.prefix(24))
+        var done = 0
+        Task { for i in look { _ = await ThumbnailCache.shared.thumbnail(for: i, trim: true); done += 1 } }
+        spin(180) { done == look.count }
+        spin(120) { lib.meaningSeen >= look.count && !lib.isAnalyzing }
+        print("\(t()) looked at \(look.count): seen by the model \(lib.meaningSeen), index \(lib.meaningIndex?.count ?? 0), ready: \(lib.meaningReady)")
+        lib.searchText = query
+        spin(15) { lib.meaningQuery?.text == query || !lib.meaningReady }
+        let shown = lib.filtered
+        let indexed = shown.filter { lib.meaningIndex?.index[$0.id] != nil }
+        print("“\(query)” → \(shown.count) shown: \(indexed.count) by meaning, \(shown.count - indexed.count) by name; note shown: \(lib.meaningSeen < lib.items.count * 9 / 10)")
+        print("   by meaning: \(indexed.prefix(10).map(\.baseName).joined(separator: " "))")
+        print("   by name: \(shown.filter { lib.meaningIndex?.index[$0.id] == nil }.prefix(10).map(\.baseName).joined(separator: " "))")
+    }
+
+    /// `--remote-timing <id>`: where time goes when opening an archive.org disc cold.
+    static func remoteTiming(_ id: String) {
+        URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0)      // honest timings: nothing from earlier runs
+        let t0 = Date()
+        func t() -> String { String(format: "%6.1fs", Date().timeIntervalSince(t0)) }
+        final class Last: @unchecked Sendable { var v = "" }
+        let last = Last()
+        let disc: RemoteDisc
+        do {
+            disc = try ArchiveOrg.loadDisc(id, refresh: true) { msg in
+                let head = String(msg.prefix(28))
+                if head != last.v { print(String(format: "%6.1fs  ", Date().timeIntervalSince(t0)) + msg); last.v = head }
+            }
+        } catch { print("error:", error.localizedDescription); return }
+        print("\(t())  listing done: \(disc.containers.count) images/zips, \(disc.entries.count) entries, \(disc.catalogs.count) catalogs")
+        let r = RemoteScanner.scan(disc)
+        let sizes = r.items.compactMap { i -> Int? in if case .remote(let f) = i.source { return f.size }; return nil }
+        print("\(t())  scan: \(r.items.count) loose pictures, \(r.zipTotal) zips (\(r.zips.count) small enough)")
+        let tiny = sizes.filter { $0 < 400 }.count, big = sizes.filter { $0 > 2_000_000 }.count
+        print("        sizes: median \(sizes.sorted().dropFirst(sizes.count / 2).first ?? 0) B, tiny <400 B: \(tiny), over 2 MB: \(big), total \(sizes.reduce(0, +) / 1_000_000) MB")
+        let exts = Dictionary(grouping: r.items, by: { ($0.name as NSString).pathExtension.uppercased() }).mapValues(\.count).sorted { $0.value > $1.value }.prefix(8)
+        print("        formats: \(exts.map { "\($0.key) \($0.value)" }.joined(separator: ", "))")
+        let first = Array(r.items.shuffled().prefix(40))
+        let ts = Date()
+        var bytes = 0
+        let lock = NSLock()
+        DispatchQueue.concurrentPerform(iterations: first.count) { k in
+            if case .remote(let f) = first[k].source, let d = try? ArchiveOrg.data(f) { lock.lock(); bytes += d.count; lock.unlock() }
+        }
+        print("\(t())  40 random pictures fetched in \(String(format: "%.1f", Date().timeIntervalSince(ts))) s, \(bytes / 1024) KB")
+        if let z = r.zips.first {
+            let tz = Date()
+            let items = RemoteScanner.expand(z, disc: disc, lists: RemoteScanner.catalogLists(disc))
+            print("\(t())  first zip \(z.path) (\(z.file.size / 1024) KB) → \(items.count) pictures in \(String(format: "%.1f", Date().timeIntervalSince(tz))) s")
+        }
+    }
+
+    /// `--scroll-test <link> <scratch>`: pages through an online disc like a person would: 24 pictures a screen, a 3 s look, next.
+    @MainActor static func scrollTest(link: String, base: String) {
+        URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0)
+        AssetStore.overrideBase = URL(fileURLWithPath: base, isDirectory: true)
+        let noPrefetch = ProcessInfo.processInfo.environment["NO_PREFETCH"] != nil
+        let lib = Library()
+        func spin(_ seconds: Double, until done: () -> Bool) {
+            let end = Date().addingTimeInterval(seconds)
+            while Date() < end && !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        }
+        let t0 = Date()
+        lib.openArchive(link)
+        spin(120) { !lib.isScanning && !lib.items.isEmpty }
+        lib.sidebar = .all
+        print(String(format: "%.1fs opened: %d pictures (%d shown after junk)", Date().timeIntervalSince(t0), lib.items.count, lib.filtered.count))
+        var times: [Double] = []
+        for screen in 0..<6 {
+            let cells = Array(lib.filtered.dropFirst(screen * 24).prefix(24))
+            guard !cells.isEmpty else { break }
+            let ts = Date()
+            var done = 0
+            for (n, c) in cells.enumerated() {
+                if !noPrefetch { lib.cellAppeared(screen * 24 + n, of: lib.filtered) }
+                Task { _ = await ThumbnailCache.shared.thumbnail(for: c, trim: true); done += 1 }
+            }
+            spin(120) { done == cells.count }
+            let dt = Date().timeIntervalSince(ts)
+            times.append(dt)
+            print(String(format: "  screen %d: %.1fs until all 24 drawn", screen + 1, dt))
+            spin(3) { false }
+        }
+        print(String(format: "  average %.1fs per screen (%@)", times.reduce(0, +) / Double(max(1, times.count)), noPrefetch ? "no prefetch" : "with prefetch"))
+    }
+
+    /// `--prep-test <disc> <outdir> [names…]`: cuts out and enlarges a sample of pictures, saves an
+    /// animation's frames, and draws a before/after sheet (original on white, prepped on squares).
+    static func prepTest(disc: String, out: String, names: [String]) {
+        let outURL = URL(fileURLWithPath: out)
+        try? FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
+        let r = DiscScanner.scan(root: URL(fileURLWithPath: disc)) { _, _ in }
+        let stills = r.items.filter { !$0.format.isAnimationFormat && !$0.format.isVector && $0.frames <= 1 }.sorted { $0.id < $1.id }
+        var pick: [ClipItem] = names.isEmpty ? [] : r.items.filter { names.contains($0.baseName.uppercased()) }
+        if pick.isEmpty { pick = stride(from: 7, to: stills.count, by: max(1, stills.count / 12)).map { stills[$0] } }
+        var rows: [(CGImage, CGImage, String)] = []
+        for it in pick.prefix(14) {
+            guard let d = try? it.loadData(), let cg = it.decode(d) else { print("  \(it.name): can't decode"); continue }
+            var t = Date()
+            let cut = Prep.cutout(cg)
+            let tc = Date().timeIntervalSince(t)
+            t = Date()
+            let a3 = Prep.process(cg, Prep.Options(cutout: true, size: .a3))
+            let ta = Date().timeIntervalSince(t)
+            let png = Prep.png(a3, Prep.Options(cutout: true, size: .a3))
+            print(String(format: "  %@ %@ %dx%d → cut %dx%d (%.0f ms) → A3 %dx%d (%.0f ms, %.1f MB png)", it.name, it.format.rawValue, cg.width, cg.height,
+                         cut.width, cut.height, tc * 1000, a3.width, a3.height, ta * 1000, Double(png?.count ?? 0) / 1e6))
+            rows.append((cg, cut, it.name))
+        }
+        if let anim = r.items.first(where: { $0.format.isAnimationFormat }) ?? r.items.first(where: { $0.frames > 1 }) {
+            let t = Date()
+            let o = Prep.Options(cutout: true, size: .x2)
+            let n = Prep.writeFrames(anim, into: outURL, o)
+            let dir = outURL.appendingPathComponent(anim.baseName + " frames")
+            let files = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+            let sizes = Set(files.filter { $0.hasSuffix(".png") }.compactMap { f -> String? in
+                guard let src = CGImageSourceCreateWithURL(dir.appendingPathComponent(f) as CFURL, nil),
+                      let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { return nil }
+                return "\(p[kCGImagePropertyPixelWidth] ?? 0)x\(p[kCGImagePropertyPixelHeight] ?? 0)"
+            })
+            print(String(format: "  frames: %@ (%d frames) → %d PNGs, sizes %@, original kept: %@, %.1f s", anim.name, anim.frames, n,
+                         sizes.sorted().joined(separator: ","), files.contains(anim.name) ? "yes" : "no", Date().timeIntervalSince(t)))
+        }
+        // Halo check: a smooth black disc on white. Count leftover opaque light pixels at the edge.
+        if let c = CGContext(data: nil, width: 200, height: 200, bitsPerComponent: 8, bytesPerRow: 800, space: CGColorSpaceCreateDeviceRGB(),
+                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+            c.setFillColor(.white); c.fill(CGRect(x: 0, y: 0, width: 200, height: 200))
+            c.setFillColor(CGColor(red: 0.9, green: 0.1, blue: 0.3, alpha: 1)); c.fillEllipse(in: CGRect(x: 40, y: 40, width: 120, height: 120))
+            if let flat = c.makeImage(), let jpg = { () -> Data? in
+                let out = NSMutableData()
+                guard let d = CGImageDestinationCreateWithData(out, "public.jpeg" as CFString, 1, nil) else { return nil }
+                CGImageDestinationAddImage(d, flat, [kCGImageDestinationLossyCompressionQuality: 0.6] as CFDictionary)
+                return CGImageDestinationFinalize(d) ? out as Data : nil }(),
+               let src = CGImageSourceCreateWithData(jpg as CFData, nil), let disc = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+                func halo(_ img: CGImage) -> (Int, Int) {
+                    guard let ctx = CGContext(data: nil, width: img.width, height: img.height, bitsPerComponent: 8, bytesPerRow: img.width * 4,
+                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return (0, 0) }
+                    ctx.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
+                    let p = ctx.data!.assumingMemoryBound(to: UInt8.self)
+                    var light = 0, partial = 0
+                    for i in 0..<(img.width * img.height) {
+                        let a = Int(p[i * 4 + 3]); if a > 0 && a < 255 { partial += 1 }
+                        if a == 255 && Int(p[i * 4 + 1]) > 120 { light += 1 }   // the disc's green is 26; light = mixed with white
+                    }
+                    return (light, partial)
+                }
+                let h = halo(Imaging.knockout(disc))
+                print("  halo test (JPEG disc): \(h.0) opaque whitish edge pixels left, \(h.1) soft edge pixels")
+                if let png = Imaging.pngData(Prep.enlarged(Imaging.knockout(disc), by: 3)) { try? png.write(to: outURL.appendingPathComponent("halo.png")) }
+            }
+        }
+        // Before/after sheet.
+        let cell = 220, W = cell * 2 + 30, H = rows.count * (cell + 26) + 10
+        guard let ctx = CGContext(data: nil, width: W, height: H, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        ctx.setFillColor(CGColor(gray: 0.75, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: W, height: H))
+        for (k, row) in rows.enumerated() {
+            let y = H - (k + 1) * (cell + 26)
+            for (j, img) in [row.0, row.1].enumerated() {
+                let box = CGRect(x: 10 + j * (cell + 10), y: y, width: cell, height: cell)
+                if j == 0 { ctx.setFillColor(.white); ctx.fill(box) } else {
+                    for yy in stride(from: 0, to: cell, by: 10) { for xx in stride(from: 0, to: cell, by: 10) {
+                        ctx.setFillColor(CGColor(gray: (xx / 10 + yy / 10) % 2 == 0 ? 1 : 0.55, alpha: 1))
+                        ctx.fill(CGRect(x: box.minX + CGFloat(xx), y: box.minY + CGFloat(yy), width: 10, height: 10))
+                    } }
+                }
+                let s = min(CGFloat(cell) / CGFloat(img.width), CGFloat(cell) / CGFloat(img.height))
+                let w = CGFloat(img.width) * s, h = CGFloat(img.height) * s
+                ctx.interpolationQuality = .none
+                ctx.draw(img, in: CGRect(x: box.midX - w / 2, y: box.midY - h / 2, width: w, height: h))
+            }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+            (row.2 as NSString).draw(at: CGPoint(x: 12, y: y + cell + 6), withAttributes: [.font: NSFont.systemFont(ofSize: 12)])
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        if let img = ctx.makeImage(), let d = Imaging.pngData(img) { try? d.write(to: outURL.appendingPathComponent("prep-sheet.png")) }
+    }
+
+    /// `--ship-test <disc> <outdir>`: a page with pictures and a slogan → layered PSD (both kinds), PNG and SVG.
+    static func shipTest(disc: String, out: String, base: String?) {
+        let outURL = URL(fileURLWithPath: out)
+        try? FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
+        let r = DiscScanner.scan(root: URL(fileURLWithPath: disc)) { _, _ in }
+        let want = ["OWL2", "ELEPHNT1", "SHARKS", "G_HOPPER", "BUNNY3"]
+        var comp = Composition()
+        comp.name = "Ship test"
+        comp.background = .hex("#FF6A1A")
+        for (n, name) in want.enumerated() {
+            guard let it = r.items.first(where: { $0.baseName.uppercased() == name }), let d = try? it.loadData(),
+                  let cg = it.decode(d), let png = Imaging.pngData(cg) else { print("  missing \(name)"); continue }
+            let ref = AssetRef(key: "t|" + it.id, name: it.name, itemID: it.id)
+            comp.assets[ref.key] = png
+            var l = Layer(asset: ref, frame: .zero)
+            let img = CompositionImages.shared.image(l, in: comp)!
+            let cell = n == 0 ? GridRect(col: 0, row: 0, w: 2, h: 2) : GridRect.cell(n < 3 ? 2 : (n - 3) % 3, n < 3 ? n - 1 : 2)
+            l.frame = fitted(CGSize(width: img.width, height: img.height), in: comp.cellRect(cell), inset: n == 0 ? 1.1 : 0.9)
+            if n == 1 { l.rotation = 15 }
+            if n == 2 { l.flipH = true; l.opacity = 0.7 }
+            comp.layers.append(l)
+        }
+        comp.layers.append(.slogan("TRUE WISDOM", frame: comp.sloganRect("TRUE WISDOM")))
+        comp.layers.append(.slogan("sold by the pound", frame: comp.sloganRect("sold by the pound")))
+        comp.layers[comp.layers.count - 1].rotation = -8
+        var t = Date()
+        let psd = Ship.psd(comp)
+        print(String(format: "  PSD with slogan: %.1f MB in %.1f s", Double(psd?.count ?? 0) / 1e6, Date().timeIntervalSince(t)))
+        try? psd?.write(to: outURL.appendingPathComponent("ship.psd"))
+        t = Date()
+        let psd2 = Ship.psd(comp, sloganAsPicture: false)
+        print(String(format: "  PSD for Pixelmator (no slogan): %.1f MB in %.1f s", Double(psd2?.count ?? 0) / 1e6, Date().timeIntervalSince(t)))
+        try? psd2?.write(to: outURL.appendingPathComponent("ship-pxm.psd"))
+        try? CompositionRenderer.png(comp, dpi: 60)?.write(to: outURL.appendingPathComponent("page.png"))
+        try? CompositionRenderer.svg(comp).write(to: outURL.appendingPathComponent("page.svg"), atomically: true, encoding: .utf8)
+        for l in comp.layers where l.isText { print("  slogan “\(l.text!)” \(String(format: "%.1f", CompositionRenderer.fontSize(l))) mm, box \(l.frame), as text: \(Ship.liveSlogans(comp).contains(l))") }
+        // Older projects without a slogan still open.
+        if let d = try? JSONEncoder().encode(comp), var j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+            j["slogan"] = nil
+            if let d2 = try? JSONSerialization.data(withJSONObject: j) { print("  old project opens: \(ProjectStore.decode(d2) != nil)") }
+        }
+        // Read the composite back.
+        if let src = CGImageSourceCreateWithURL(outURL.appendingPathComponent("ship.psd") as CFURL, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+            print("  ImageIO reads PSD: \(img.width)×\(img.height)")
+        } else { print("  ImageIO can't read the PSD") }
+        print("  Pixelmator installed: \(Pixelmator.isInstalled) (\(Pixelmator.appID ?? "-")), font \(CompositionRenderer.sloganFontName())")
+        guard let base else { return }
+        // The slogan bar and the page, drawn offscreen (scratch app data, so nothing of the user's changes).
+        MainActor.assumeIsolated {
+            AssetStore.overrideBase = URL(fileURLWithPath: base, isDirectory: true)
+            _ = NSApplication.shared
+            NSApp.setActivationPolicy(.prohibited)
+            let lib = Library(), projects = ProjectStore(), studio = Studio(projects: projects)
+            studio.open(comp)
+            lib.searchText = "true wisdom"
+            let view = VStack(spacing: 0) { SloganField(); PageCanvas() }
+                .environmentObject(lib).environmentObject(studio).environmentObject(projects)
+                .frame(width: 760, height: 900).background(Color.white)
+            let host = NSHostingView(rootView: view)
+            host.frame = NSRect(x: 0, y: 0, width: 760, height: 900)
+            let win = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            win.setFrameOrigin(NSPoint(x: -30000, y: -30000)); win.contentView = host; win.orderFrontRegardless()
+            let end = Date().addingTimeInterval(3)
+            while Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+            host.layoutSubtreeIfNeeded()
+            if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: outURL.appendingPathComponent("studio.png"))
+                print("  wrote studio.png")
+            }
+        }
     }
 }

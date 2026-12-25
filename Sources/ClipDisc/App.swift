@@ -2,16 +2,15 @@ import SwiftUI
 import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    var onOpen: ((URL) -> Void)?
-    var pending: URL?
+    var onOpen: (([URL]) -> Void)?
+    var pending: [URL] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
     }
     func application(_ application: NSApplication, open urls: [URL]) {
-        guard let u = urls.first else { return }
-        if let onOpen { onOpen(u) } else { pending = u }
+        if let onOpen { onOpen(urls) } else { pending = urls }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
@@ -22,6 +21,8 @@ struct ClipDiscApp: App {
     @StateObject private var library = Library()
     @StateObject private var projects: ProjectStore
     @StateObject private var studio: Studio
+    @StateObject private var desk = Desk()
+    @AppStorage("showNames") private var showNames = false
 
     init() {
         SelfTest.runIfRequested()
@@ -31,45 +32,54 @@ struct ClipDiscApp: App {
         _studio = StateObject(wrappedValue: Studio(projects: p))
     }
 
-    private var editingText: Bool { NSApp.keyWindow?.firstResponder is NSText }
-
-    private func open(_ url: URL) {
-        if url.pathExtension.lowercased() == "clipcomp" {
-            if let c = projects.importFile(url) { studio.open(c) }
-        } else {
-            library.open(url)
+    private var onPage: Bool { desk.place == .page }
+    private var picture: ClipItem? {
+        switch desk.place {
+        case .think: return nil
+        case .find: return library.selectedItem
+        case .page: return studio.primary?.asset.itemID.flatMap { library.anyItem($0) }
         }
     }
+    private var editingText: Bool { NSApp.keyWindow?.firstResponder is NSText }
+
+    private func open(_ urls: [URL]) { desk.receive(urls, lib: library, studio: studio) }
+    private func bring(_ what: Library.Bring) { desk.place = .find; desk.bring(library.choose(what), lib: library) }
 
     var body: some Scene {
-        WindowGroup("ClipDisc") {
-            ContentView()
+        WindowGroup("HOLE ERTH") {
+            ShellView()
                 .environmentObject(library)
                 .environmentObject(studio)
                 .environmentObject(projects)
-                .frame(minWidth: 1100, minHeight: 640)
+                .environmentObject(desk)
+                .frame(minWidth: 1080, minHeight: 680)
                 .onAppear {
                     delegate.onOpen = { open($0) }
-                    if let p = delegate.pending { open(p) } else if CommandLine.arguments.count > 1,
+                    if MenuTest.asked { MenuTest.run(library, studio, desk); return }
+                    if !delegate.pending.isEmpty { open(delegate.pending) } else if CommandLine.arguments.count > 1,
                         !CommandLine.arguments[1].hasPrefix("-") {
-                        open(URL(fileURLWithPath: CommandLine.arguments[1]))
+                        open([URL(fileURLWithPath: CommandLine.arguments[1])])
                     } else { library.restoreLast() }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     studio.saveNow()
+                    SheetStore.shared.saveNow()
                     library.detachImage()
                 }
         }
-        .defaultSize(width: 1500, height: 900)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1440, height: 900)
         .commands {
             // Shortcuts follow Pixelmator Pro where the two apps overlap.
             CommandGroup(replacing: .newItem) {
-                Button("New Moodboard") { studio.newComposition() }.keyboardShortcut("n")
-                Button("Open Disc…") { library.presentOpenPanel() }.keyboardShortcut("o")
-                Button("Find on archive.org…") { library.showLinkSheet = true }.keyboardShortcut("o", modifiers: [.command, .shift])
-                Button("Import Moodboard…") { ProjectExporter.importProject(studio: studio) }
+                Button("New Page") { studio.newComposition(); desk.place = .page }.keyboardShortcut("n")
+                Button("Import a Disc…") { bring(.disc) }.keyboardShortcut("o")
+                Button("Import a Folder…") { bring(.folder) }
+                Button("Import a File…") { bring(.file) }.keyboardShortcut("i", modifiers: [.command, .shift])
                 Divider()
-                Button("Close Disc") { library.closeDisc() }
+                Button("Import Page…") { ProjectExporter.importProject(studio: studio); desk.place = .page }
+                Divider()
+                Button("Close What Is Open") { library.closeDisc(); desk.inside = false }
                     .keyboardShortcut("w", modifiers: [.command, .shift])
                     .disabled(library.rootURL == nil)
             }
@@ -91,48 +101,56 @@ struct ClipDiscApp: App {
                 }.keyboardShortcut("c")
                 Button("Paste") {
                     if editingText { NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil) }
-                    else if let s = NSPasteboard.general.string(forType: .string), ArchiveOrg.identifier(from: s, strict: true) != nil { library.openArchive(s) }
-                    else { studio.paste() }
+                    else if let s = NSPasteboard.general.string(forType: .string), ArchiveOrg.link(s) != nil { desk.lookInside(s, lib: library) }
+                    else { studio.paste(); desk.place = .page }
                 }.keyboardShortcut("v")
                 Button("Select All") {
                     if editingText { NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil) }
-                    else { studio.selection = Set(studio.comp.layers.map(\.id)); studio.inspecting = .layer }
+                    else if onPage { studio.selection = Set(studio.comp.layers.map(\.id)); studio.inspecting = .layer }
                 }.keyboardShortcut("a")
                 Button("Delete") {
                     if editingText { NSApp.sendAction(#selector(NSText.deleteBackward(_:)), to: nil, from: nil) }
-                    else { studio.deleteSelected() }
-                }.keyboardShortcut(.delete, modifiers: []).disabled(studio.selection.isEmpty)
+                    else if onPage { studio.deleteSelected() }
+                }.keyboardShortcut(.delete, modifiers: []).disabled(studio.selection.isEmpty || !onPage)
                 Divider()
                 Button("Duplicate") { studio.duplicateSelected() }
-                    .keyboardShortcut("d", modifiers: [.command, .shift]).disabled(studio.selection.isEmpty)
+                    .keyboardShortcut("d", modifiers: [.command, .shift]).disabled(studio.selection.isEmpty || !onPage)
                 Button("Deselect") { studio.selection = []; studio.inspecting = .page }
-                    .keyboardShortcut("d").disabled(studio.selection.isEmpty)
+                    .keyboardShortcut("d").disabled(studio.selection.isEmpty || !onPage)
                 Button("Remove Background  ⇧⌫") { let on = !(studio.selectedLayers.first?.knockout ?? true); studio.editSelected("Remove Background") { $0.knockout = on } }
-                    .disabled(studio.selection.isEmpty)
+                    .disabled(studio.selection.isEmpty || !onPage)
             }
             CommandMenu("Picture") {
-                Button("Add to Page") { if let i = library.selectedItem { StudioActions.add(i, lib: library, studio: studio) } }
-                    .keyboardShortcut(.return, modifiers: .command).disabled(library.selectedItem == nil)
-                Button("More Like This") { if let i = library.selectedItem { library.similarTo = i.id } }
-                    .keyboardShortcut("l").disabled(library.selectedItem == nil)
-                Button("Favorite  .") { if let i = library.selectedItem { library.toggleFavorite(i) } }
-                    .disabled(library.selectedItem == nil)
-                Button("Show Info") { studio.infoRequest += 1 }
-                    .keyboardShortcut("i", modifiers: [.command, .option]).disabled(library.selectedItem == nil)
+                // The picture you can see: the one picked on the page, or the one in FIND's close look.
+                let pic = picture
+                Button("Put on Page") { if let i = pic { StudioActions.add(i, lib: library, studio: studio) } }
+                    .keyboardShortcut(.return, modifiers: .command).disabled(pic == nil || onPage)
+                ForEach(Explore.allCases) { mode in
+                    let b = Button(mode == .looksLike ? "Looks Like This" : mode.title) { if let i = pic { desk.place = .find; library.explore(from: i, mode) } }
+                        .disabled(pic.map { !library.canExplore($0, mode) } ?? true)
+                    if mode == .looksLike { b.keyboardShortcut("l") } else { b }
+                }
+                Button("Look Inside Its Disc") { if let i = pic { desk.lookInside(i, lib: library) } }.disabled(pic.flatMap { desk.home(of: $0, library) } == nil)
+                Button("Keep  K") { if let i = pic { library.toggleKeep(i) } }.disabled(pic == nil)
+                Button("Show Info") {
+                    guard let i = pic else { return }
+                    let wait = desk.place != .find
+                    if wait { desk.look(i, lib: library) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + (wait ? 0.4 : 0)) { studio.infoRequest += 1 }
+                }
+                .keyboardShortcut("i", modifiers: [.command, .option]).disabled(pic == nil)
                 Divider()
-                Button("Export Picture as PNG…") { if let i = library.selectedItem { Exporter.saveSingle(i, original: false) } }
-                    .disabled(library.selectedItem == nil)
-                Button("Save Original File…") { if let i = library.selectedItem { Exporter.saveSingle(i, original: true) } }
-                    .disabled(library.selectedItem == nil)
-                Button("Export All Shown as PNG…") { library.exportShown(asPNG: true) }.disabled(library.filtered.isEmpty)
+                Button("Export Picture as PNG…") { if let i = pic { Exporter.saveSingle(i, original: false) } }.disabled(pic == nil)
+                Button("Save Original File…") { if let i = pic { Exporter.saveSingle(i, original: true) } }.disabled(pic == nil)
+                Button("Export All Shown as PNG…") { library.exportShown(asPNG: true) }.disabled(library.filtered.isEmpty || desk.place != .find || !Digger.shared.usesDisc)
                 Divider()
-                Button("Reset Filters") { library.resetFilters() }.keyboardShortcut("r", modifiers: [.command, .option])
+                Button("Clear the Search") { library.resetFilters() }.keyboardShortcut("r", modifiers: [.command, .option]).disabled(desk.place != .find)
             }
             CommandMenu("Arrange") {
-                Button("Bring Forward") { studio.bringForward() }.keyboardShortcut("]").disabled(studio.selection.isEmpty)
-                Button("Bring to Front") { studio.bringToFront() }.keyboardShortcut("]", modifiers: [.command, .option]).disabled(studio.selection.isEmpty)
-                Button("Send Backward") { studio.sendBackward() }.keyboardShortcut("[").disabled(studio.selection.isEmpty)
-                Button("Send to Back") { studio.sendToBack() }.keyboardShortcut("[", modifiers: [.command, .option]).disabled(studio.selection.isEmpty)
+                Button("Bring Forward") { studio.bringForward() }.keyboardShortcut("]").disabled(studio.selection.isEmpty || !onPage)
+                Button("Bring to Front") { studio.bringToFront() }.keyboardShortcut("]", modifiers: [.command, .option]).disabled(studio.selection.isEmpty || !onPage)
+                Button("Send Backward") { studio.sendBackward() }.keyboardShortcut("[").disabled(studio.selection.isEmpty || !onPage)
+                Button("Send to Back") { studio.sendToBack() }.keyboardShortcut("[", modifiers: [.command, .option]).disabled(studio.selection.isEmpty || !onPage)
                 Divider()
                 Menu("Align") {
                     Button("Left Edges") { studio.align(.left) }.keyboardShortcut(.leftArrow, modifiers: [.command, .control])
@@ -143,15 +161,26 @@ struct ClipDiscApp: App {
                     Button("Vertical Centers") { studio.align(.vCenter) }.keyboardShortcut("v", modifiers: [.command, .control])
                     Button("Bottom Edges") { studio.align(.bottom) }.keyboardShortcut(.downArrow, modifiers: [.command, .control])
                 }
-                .disabled(studio.selection.isEmpty)
+                .disabled(studio.selection.isEmpty || !onPage)
                 Menu("Layout") { ForEach(LayoutPreset.allCases) { p in Button(p.rawValue) { studio.arrange(p) } } }
                 Button("Fill Empty Cells with Random Pictures") { StudioActions.shuffle(lib: library, studio: studio) }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
                 Divider()
-                Button("Lock / Unlock") { studio.editSelected("Lock") { $0.locked.toggle() } }.disabled(studio.selection.isEmpty)
-                Button("Duplicate Moodboard") { studio.saveNow(); studio.open(projects.duplicate(studio.comp)) }
+                Button("Lock / Unlock") { studio.editSelected("Lock") { $0.locked.toggle() } }.disabled(studio.selection.isEmpty || !onPage)
+                Button("Duplicate Page") { studio.saveNow(); studio.open(projects.duplicate(studio.comp)) }
             }
             CommandGroup(before: .toolbar) {
+                Button("Think") { if desk.place == .think { desk.sheet = nil }; desk.place = .think }.keyboardShortcut("1")
+                Button("Find") { desk.place = .find }.keyboardShortcut("2")
+                Button("Page") { desk.place = .page }.keyboardShortcut("3")
+                Button("Pictures") { desk.covers = false; desk.place = .find }.keyboardShortcut("4").disabled(desk.place == .find && !desk.covers)
+                Button("Covers") { desk.covers = true; desk.place = .find }.keyboardShortcut("5").disabled(desk.place == .find && desk.covers)
+                Button("Go Back") { desk.goBack(library) }.keyboardShortcut(.leftArrow, modifiers: [.command, .option]).disabled(desk.trail.isEmpty)
+                Button("Search") {
+                    desk.place = .find
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { NotificationCenter.default.post(name: .focusSearch, object: nil) }
+                }.keyboardShortcut("f")
+                Divider()
                 // ⌘+ / ⌘− zoom whichever side has the keyboard: thumbnails or page.
                 Button("Zoom In") { studio.focusArea == .library ? library.zoomThumbnails(1.2) : studio.zoomIn() }.keyboardShortcut("+")
                 Button("Zoom Out") { studio.focusArea == .library ? library.zoomThumbnails(1 / 1.2) : studio.zoomOut() }.keyboardShortcut("-")
@@ -162,9 +191,12 @@ struct ClipDiscApp: App {
                     .keyboardShortcut("'", modifiers: [.command, .option])
                 Toggle("Snap to Guides", isOn: Binding(get: { studio.comp.snap }, set: { v in studio.edit("Snap") { $0.snap = v } }))
                     .keyboardShortcut(";", modifiers: [.command, .option])
+                Toggle("Square Pixels", isOn: Binding(get: { studio.comp.crisp }, set: { v in studio.edit("Square Pixels") { $0.crisp = v } }))
+                Menu("Margin") { ForEach([0.0, 6, 12, 20], id: \.self) { m in Button("\(Int(m)) mm") { studio.edit("Margin") { $0.margin = m } } } }
                 Divider()
-                Button(studio.showLibrary ? "Hide Library" : "Show Library") { studio.showLibrary.toggle() }.keyboardShortcut("l", modifiers: .option)
-                Button(studio.showInspector ? "Hide Inspector" : "Show Inspector") { studio.showInspector.toggle() }.keyboardShortcut("t", modifiers: .option)
+                Toggle("Names on the Wall", isOn: $showNames)
+                Toggle("Trim Empty Space on the Wall", isOn: $library.trimWhitespace)
+                if library.meaningInstalled { Button("Remove Search by Meaning…") { library.removeMeaningModel() } }
                 Divider()
             }
         }

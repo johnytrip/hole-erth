@@ -13,10 +13,21 @@ final class PreviewModel: ObservableObject {
     private var flic: FlicDecoder?
     private var gifFrames: [(CGImage, Double)] = []
     private var playTask: Task<Void, Never>?
+    private var loading: String?
     private(set) var frameCount = 1
 
     func load(_ item: ClipItem) async {
         stop(); image = nil; failed = false; flic = nil; gifFrames = []; frameIndex = 0; frameCount = item.frames
+        if let p = item.page {      // the small copy at once, the full scan as soon as it is here
+            let id = item.id; loading = id
+            if let s = await Task.detached(priority: .userInitiated, operation: { p.small() }).value, loading == id, !Task.isCancelled { image = s }
+            let full = await Task.detached(priority: .userInitiated) { (try? p.data()).flatMap(PageRef.decode) }.value
+            guard loading == id, !Task.isCancelled else { return }
+            if let full { image = full }
+            failed = image == nil
+            return
+        }
+        loading = item.id
         let result: (CGImage?, FlicDecoder?, [(CGImage, Double)]) = await Task.detached(priority: .userInitiated) {
             guard let data = try? item.loadData() else { return (nil, nil, []) }
             if item.format.isAnimationFormat, let f = FlicDecoder(data: data) {
@@ -61,6 +72,16 @@ final class PreviewModel: ObservableObject {
 
     func stop() { playTask?.cancel(); playTask = nil; isPlaying = false }
 
+    /// The cut-out version of the frame on screen, worked out once per frame.
+    /// Animations are not cropped, so the picture doesn't jump while it plays.
+    private var cutCache: (CGImage, CGImage)?
+    func cut(_ cg: CGImage) -> CGImage {
+        if let c = cutCache, c.0 === cg { return c.1 }
+        let r = isAnimation ? Imaging.knockout(cg) : Prep.cutout(cg)
+        cutCache = (cg, r)
+        return r
+    }
+
     func step() {
         stop()
         if let f = flic { image = f.nextFrame(); frameIndex = f.frameIndex }
@@ -71,79 +92,96 @@ final class PreviewModel: ObservableObject {
 struct PreviewImage: View {
     @ObservedObject var model: PreviewModel
     var zoom: CGFloat? = nil   // nil = fit
+    var cutout = false
+    var page = false
 
     var body: some View {
         Group {
-            if let cg = model.image {
-                let img = Image(decorative: cg, scale: 1)
+            if let raw = model.image {
+                let cg = cutout ? model.cut(raw) : raw
+                let img = Image(decorative: cg, scale: 1), smooth: Image.Interpolation = max(cg.width, cg.height) > 1200 ? .high : .none      // scans are far bigger than the box
                 if let zoom {
-                    img.resizable().interpolation(.none)
+                    img.resizable().interpolation(page || zoom <= 1 && smooth == .high ? .high : .none)
                         .frame(width: CGFloat(cg.width) * zoom, height: CGFloat(cg.height) * zoom)
                 } else {
-                    img.resizable().interpolation(.none).aspectRatio(contentMode: .fit)
+                    img.resizable().interpolation(smooth).aspectRatio(contentMode: .fit)
                         .frame(maxWidth: CGFloat(cg.width) * 4, maxHeight: CGFloat(cg.height) * 4)
                 }
             } else if model.failed {
-                ContentUnavailableView("Can’t Display", systemImage: "exclamationmark.triangle",
-                                       description: Text("This file couldn’t be decoded."))
+                Text(page ? "No page here." : "This file can’t be read.").ink(16.5)
             } else {
-                ProgressView()
+                Digging()
             }
         }
     }
 }
 
 struct PlaybackControls: View {
+    @Environment(\.k) private var k
     @ObservedObject var model: PreviewModel
     var body: some View {
         if model.isAnimation {
-            HStack {
-                Button { model.isPlaying ? model.stop() : model.play() } label: {
-                    Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
-                }
-                Button { model.step() } label: { Image(systemName: "forward.frame.fill") }
-                Text("Frame \(model.frameIndex) of \(model.frameCount)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+            HStack(spacing: 14 * k) {
+                WordButton(model.isPlaying ? "STOP" : "PLAY", size: 13) { model.isPlaying ? model.stop() : model.play() }
+                WordButton("NEXT FRAME", size: 13) { model.step() }
+                Text("\(model.frameIndex) of \(model.frameCount)").ink(13).monospacedDigit()
             }
-            .buttonStyle(.borderless)
+            .padding(.horizontal, 8 * k).padding(.vertical, 4 * k).background(Color.white)
         }
     }
 }
 
-struct LargeViewer: View {
+/// How the picture leaves the app: cut out, enlarged sharply, one frame or all.
+struct PrepBar: View {
+    @Environment(\.k) private var k
+    @ObservedObject var model: PreviewModel
     let item: ClipItem
-    @StateObject private var model = PreviewModel()
-    @State private var zoom: CGFloat? = nil
-    @Environment(\.dismiss) private var dismiss
+    @AppStorage(Prep.cutoutKey) private var cutout = true
+    @AppStorage(Prep.sizeKey) private var size = Prep.Size.x1.rawValue
+    @State private var note: String?
+
+    private var cuts: Bool { cutout && !item.isWholePage }
+    private var options: Prep.Options { Prep.Options(cutout: cuts, size: Prep.Size(rawValue: size) ?? .x1) }
+    private var frame: Int? { model.isAnimation ? model.frameIndex : nil }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text(item.name).font(.headline)
-                Text("\(item.width)×\(item.height)").foregroundStyle(.secondary)
-                Spacer()
-                PlaybackControls(model: model)
-                Picker("Zoom", selection: $zoom) {
-                    Text("Fit").tag(CGFloat?.none)
-                    Text("100%").tag(CGFloat?.some(1))
-                    Text("200%").tag(CGFloat?.some(2))
-                    Text("400%").tag(CGFloat?.some(4))
+        VStack(alignment: .leading, spacing: 9 * k) {
+            HStack(spacing: 0) {
+                if item.isWholePage { Text("WHOLE PAGE").ink(13, bold: true) }
+                else { TickBox(title: "CUT OUT", isOn: $cutout, size: 13).help("Background made see-through and cropped to the drawing") }
+                Spacer(minLength: 6)
+                HStack(spacing: 11 * k) {
+                    ForEach(Prep.Size.allCases) { s in WordButton(s.label, on: size == s.rawValue, size: 13) { size = s.rawValue } }
                 }
-                .pickerStyle(.segmented).frame(width: 260).labelsHidden()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                .help("Enlarge with sharp, square pixels. A3 is as big as fits A3 at 300 dpi.")
             }
-            .padding(10)
-            Divider()
-            Group {
-                if zoom == nil {
-                    PreviewImage(model: model).padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ScrollView([.horizontal, .vertical]) { PreviewImage(model: model, zoom: zoom).padding(20) }
+            HStack(spacing: 14 * k) {
+                WordButton("COPY", size: 13) { if let cg = model.image { model.stop(); Prep.copy(cg, options); flash("Copied") } }
+                WordButton("SAVE", size: 13) { if let cg = model.image { model.stop(); Prep.save(cg, item: item, frame: frame) } }
+                    .help(model.isAnimation ? "Save this frame as PNG…" : "Save as PNG…")
+                if model.isAnimation {
+                    WordButton("ALL FRAMES", size: 13) { model.stop(); Prep.saveAllFrames(item) { n in flash("Saved \(n) frames") } }
+                        .help("Save every frame as its own PNG, lined up, next to the original file")
                 }
+                WordButton("TO PIXELMATOR", size: 13) {
+                    if let cg = model.image { model.stop(); Pixelmator.send(item, image: cg, frame: frame) { n in flash(n) } }
+                }
+                .help("Send it to Pixelmator Pro, as a new layer in the open document")
+                Spacer(minLength: 0)
+                Text(note ?? sizeText).ink(12).monospacedDigit().lineLimit(1)
             }
-            .background(Color.white)
         }
-        .frame(minWidth: 720, idealWidth: 960, minHeight: 540, idealHeight: 760)
-        .task { await model.load(item) }
-        .onDisappear { model.stop() }
+    }
+
+    private var sizeText: String {
+        guard let raw = model.image else { return "" }
+        let base = cuts ? model.cut(raw) : raw
+        let (w, h) = Prep.resultSize(base, options)
+        return "\(w) × \(h)"
+    }
+
+    private func flash(_ s: String) {
+        note = s
+        Task { try? await Task.sleep(for: .seconds(1.6)); note = nil }
     }
 }

@@ -55,7 +55,7 @@ enum ContentCategory {
 
 /// What the analyzer learned about one picture. Derived data; can always be recomputed.
 struct Analysis: Codable, Hashable {
-    static let currentVersion = 4
+    static let currentVersion = 5     // 5: content box fixed for pictures over 1200 px; meaning added
     var version = Analysis.currentVersion
     var labels: [String: Float] = [:]          // on-device Vision classification
     var category = "Other"
@@ -78,11 +78,18 @@ final class AssetStore: @unchecked Sendable {
     let directory: URL
     private(set) var analyses: [String: Analysis] = [:]
     private(set) var features: [String: [Float]] = [:]
+    /// Meaning vectors (MobileCLIP). An empty vector means "looked, nothing to learn" (e.g. a file that didn't decode).
+    private(set) var meanings: [String: [Float]] = [:]
     private let lock = NSLock()
 
+    /// Tests point this at a scratch folder so they never touch the user's own ClipDisc data.
+    nonisolated(unsafe) static var overrideBase: URL?
+    static var realBaseDirectory: URL {
+        ProcessInfo.processInfo.environment["CLIPDISC_HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) }      // tests keep away from your own things
+            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("ClipDisc", isDirectory: true)
+    }
     static var baseDirectory: URL {
-        let u = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("ClipDisc", isDirectory: true)
+        let u = overrideBase ?? realBaseDirectory
         try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
         return u
     }
@@ -103,11 +110,15 @@ final class AssetStore: @unchecked Sendable {
             analyses = a.filter { $0.value.version == Analysis.currentVersion }
         }
         features = Self.readFeatures(directory.appendingPathComponent("features.bin"))
+        meanings = Self.readFeatures(directory.appendingPathComponent("meaning.bin"))
     }
 
     func analysis(_ id: String) -> Analysis? { lock.lock(); defer { lock.unlock() }; return analyses[id] }
     func feature(_ id: String) -> [Float]? { lock.lock(); defer { lock.unlock() }; return features[id] }
     func snapshot() -> ([String: Analysis], [String: [Float]]) { lock.lock(); defer { lock.unlock() }; return (analyses, features) }
+    func meaning(_ id: String) -> [Float]? { lock.lock(); defer { lock.unlock() }; return meanings[id] }
+    func meaningSnapshot() -> [String: [Float]] { lock.lock(); defer { lock.unlock() }; return meanings }
+    func setMeaning(_ id: String, _ v: [Float]) { lock.lock(); meanings[id] = v; lock.unlock() }
 
     func set(_ id: String, analysis: Analysis, feature: [Float]?) {
         lock.lock(); analyses[id] = analysis; if let feature { features[id] = feature }; lock.unlock()
@@ -117,10 +128,11 @@ final class AssetStore: @unchecked Sendable {
         let (a, f) = snapshot()
         if let d = try? JSONEncoder().encode(a) { try? d.write(to: directory.appendingPathComponent("analysis.json"), options: .atomic) }
         Self.writeFeatures(f, to: directory.appendingPathComponent("features.bin"))
+        Self.writeFeatures(meaningSnapshot(), to: directory.appendingPathComponent("meaning.bin"))
     }
 
     // Compact binary: [u32 count] then per entry [u16 idLen][id utf8][u16 dim][dim × f32].
-    private static func writeFeatures(_ f: [String: [Float]], to url: URL) {
+    static func writeFeatures(_ f: [String: [Float]], to url: URL) {
         var out = Data()
         func u32(_ v: Int) { var x = UInt32(v).littleEndian; out.append(Data(bytes: &x, count: 4)) }
         func u16(_ v: Int) { var x = UInt16(v).littleEndian; out.append(Data(bytes: &x, count: 2)) }
@@ -132,7 +144,7 @@ final class AssetStore: @unchecked Sendable {
         try? out.write(to: url, options: .atomic)
     }
 
-    private static func readFeatures(_ url: URL) -> [String: [Float]] {
+    static func readFeatures(_ url: URL) -> [String: [Float]] {
         guard let d = try? Data(contentsOf: url), d.count >= 4 else { return [:] }
         var p = 0
         func u16() -> Int? { guard p + 2 <= d.count else { return nil }; defer { p += 2 }; return Int(d[p]) | Int(d[p + 1]) << 8 }

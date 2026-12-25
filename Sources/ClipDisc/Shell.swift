@@ -1,0 +1,273 @@
+import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
+
+/// The three places of the app.
+enum Place: String, CaseIterable { case think = "THINK", find = "FIND", page = "PAGE" }
+
+/// Where you are, and how a word travels between the places.
+@MainActor
+final class Desk: ObservableObject {
+    @Published var place: Place { didSet { if remembers { UserDefaults.standard.set(place.rawValue, forKey: "place") } } }
+    @Published var sheet: SheetKind?
+    /// When each running sheet's time is up.
+    @Published private(set) var ends: [UUID: Date] = [:]
+    private let remembers: Bool
+
+    /// Everything that makes up "where you were".
+    struct Spot: Equatable {
+        var place: Place, sheet: SheetKind?, search: String, similar: String?, mode: Explore, picture: String?
+        var disc: Library.Opened?, inside = false, covers = false
+    }
+    @Published private(set) var trail: [Spot] = []
+    private var typing = Date.distantPast, returning: Spot?
+
+    /// Called when anything about the spot changed. Typing a word is one step, not one for each letter; walking the wall is none.
+    func moved(from old: Spot, to new: Spot, now: Date = Date()) {
+        if let r = returning { if r == new { returning = nil }; return }
+        var a = old, b = new; a.picture = nil; b.picture = nil
+        if a.disc == nil { a.disc = b.disc }        // the app opening yesterday's disc isn't a step
+        if a == b {     // only another picture: a step only when it leads from a find to another page of its issue
+            guard let p = old.picture, let q = new.picture, let x = PageRef(id: p), let y = PageRef(id: q), x.issue == y.issue,
+                  Digger.shared.finds.contains(where: { $0.item.id == p }), !Digger.shared.finds.contains(where: { $0.item.id == q }) else { return }
+        }
+        a.search = b.search
+        if a == b, old.search != new.search {
+            let same = now.timeIntervalSince(typing) < 2
+            typing = now
+            if same { return }
+        }
+        trail.append(old)
+        if trail.count > 60 { trail.removeFirst() }
+    }
+
+    func goBack(_ lib: Library) {
+        guard let s = trail.popLast() else { return }
+        NSApp?.keyWindow?.makeFirstResponder(nil)
+        if s != spot(lib) { returning = s }
+        link = nil
+        if let d = s.disc, d != lib.opened { lib.reopen(d, search: s.search, picture: s.picture) }
+        covers = s.covers; inside = s.inside
+        if lib.searchText != s.search { lib.searchText = s.search }
+        lib.exploreMode = s.mode
+        if lib.similarTo != s.similar { lib.similarTo = s.similar }
+        lib.selection = s.picture; sheet = s.sheet; place = s.place
+        typing = .distantPast
+        // Whatever couldn't be restored exactly must not stop the next step from being noted.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.returning = nil }
+    }
+
+    func spot(_ lib: Library) -> Spot {
+        Spot(place: place, sheet: sheet, search: lib.searchText, similar: lib.similarTo, mode: lib.exploreMode, picture: lib.selection, disc: lib.opened, inside: inside, covers: covers)
+    }
+
+    init(remembers: Bool = true) {
+        self.remembers = remembers
+        place = remembers ? UserDefaults.standard.string(forKey: "place").flatMap(Place.init) ?? .think : .think
+    }
+
+    func startClock(_ p: SheetPage) { if ends[p.id] == nil { ends[p.id] = Date().addingTimeInterval(Double(p.kind.minutes) * 60) } }
+
+    /// "4:12 left", or what to say once the time is up.
+    static func clock(until end: Date, now: Date) -> String {
+        let s = Int(end.timeIntervalSince(now).rounded(.up))
+        return s > 0 ? String(format: "%d:%02d left", s / 60, s % 60) : "Time’s up"
+    }
+
+    // MARK: Looking inside things
+
+    /// Only the disc, folder or files you opened are on the wall.
+    @Published var inside = false { didSet { Digger.shared.inside = inside } }
+    /// Whole discs, zines and catalogues on the wall instead of single pictures.
+    @Published var covers = false { didSet { Digger.shared.resting = covers; if covers && inside { inside = false } } }
+    /// The big preview over FIND, and the sheet for a pile.
+    @Published var large: Big?
+    @Published var pile: Pile?
+    /// A link in the search box. It is never searched for.
+    @Published var link: String?
+    /// What is being fetched before it can open.
+    @Published private(set) var fetching: String?
+    private var request = 0
+
+    private func goInside(_ lib: Library) { covers = false; inside = true; link = nil; place = .find }
+
+    /// Something of your own: chosen, or dropped on the window.
+    func bring(_ urls: [URL], lib: Library) {
+        guard !urls.isEmpty else { return }
+        request += 1; fetching = nil
+        if lib.take(urls) { goInside(lib) } else { place = .find }
+    }
+
+    /// Opens what an archive.org link leads to: a disc, an issue to leaf through, or a collection to make a pile of.
+    func lookInside(_ text: String, lib: Library) {
+        guard let l = ArchiveOrg.link(text) ?? ArchiveOrg.identifier(from: text).map({ ArchiveOrg.Link(id: $0) }) else {
+            lib.errorMessage = "That isn’t a link to something on archive.org. Copy the address of its page, like https://archive.org/details/…"
+            return
+        }
+        NSApp?.keyWindow?.makeFirstResponder(nil)
+        place = .find
+        request += 1
+        let me = request
+        fetching = "Opening it on archive.org"
+        Task {
+            let got = await Task.detached(priority: .userInitiated) { Result { try ArchiveOrg.kind(l.id) } }.value
+            guard me == request else { return }
+            fetching = nil
+            switch got {
+            case .failure(let e): lib.errorMessage = e.localizedDescription
+            case .success(.disc): lib.openArchive(l.id); goInside(lib)
+            case .success(.collection(let p)): link = nil; pile = p
+            case .success(.scans(let i)):
+                link = nil
+                let doc = i.docs.first { $0.name == l.doc } ?? i.docs[0]
+                large = Big(item: Digger.shared.add(i.ref(doc, l.leaf ?? 0)), issue: l.leaf == nil, new: true)
+            }
+        }
+    }
+
+    /// The disc a picture comes from, if you aren't inside it already.
+    func home(of i: ClipItem, _ lib: Library) -> String? {
+        guard let h = lib.home(of: i) else { return nil }
+        if h.disc == nil || lib.opened == .archive(h.disc!) { return inside || lib.isScanning || (lib.items.count < 2 && lib.remote == nil) ? nil : lib.discTitle }
+        return ArchiveOrg.discTitle(h.disc!) ?? i.container
+    }
+    /// Opens the disc a picture comes from, with the picture still picked.
+    func lookInside(_ i: ClipItem, lib: Library) {
+        guard let h = lib.home(of: i) else { return }
+        request += 1; fetching = nil
+        NSApp?.keyWindow?.makeFirstResponder(nil)
+        if let d = h.disc, lib.opened != .archive(d) { lib.reopen(.archive(d), search: "", picture: h.picture) }
+        else { lib.similarTo = nil; lib.searchText = ""; if lib.itemsByID[h.picture] != nil { lib.selection = h.picture } }
+        goInside(lib)
+    }
+
+    /// Downloads a whole disc from its cover.
+    func save(_ id: String, lib: Library) {
+        request += 1
+        let me = request
+        fetching = "Reading what is on the disc"
+        Task {
+            let got = await Task.detached(priority: .userInitiated) { Result { try ArchiveOrg.loadDisc(id, remember: false) { _ in } } }.value
+            guard me == request else { return }
+            fetching = nil
+            switch got {
+            case .failure(let e): lib.errorMessage = e.localizedDescription
+            case .success(let d): lib.keepOffline(d)
+            }
+        }
+    }
+
+    /// Opens FIND with these words already searched. Two words are searched together.
+    func find(_ words: [String], lib: Library) {
+        let w = words.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !w.isEmpty else { return }
+        NSApp?.keyWindow?.makeFirstResponder(nil)
+        link = nil; covers = false; inside = false
+        lib.selection = nil
+        lib.similarTo = nil
+        lib.searchText = w.joined(separator: ", ")
+        place = .find
+    }
+
+    /// Puts words on the page, like a picture.
+    func slogan(_ text: String, studio: Studio) {
+        NSApp?.keyWindow?.makeFirstResponder(nil)
+        studio.addSlogan(text)
+        place = .page
+    }
+
+    /// Files and links from outside: dropped, or opened from Finder.
+    func receive(_ urls: [URL], lib: Library, studio: Studio) {
+        var own: [URL] = []
+        for u in urls {
+            if !u.isFileURL { lookInside(u.absoluteString, lib: lib); return }
+            switch u.pathExtension.lowercased() {
+            case "pile": if Digger.shared.take(u) == nil { lib.errorMessage = "That pile file can’t be read." }; place = .find
+            case "clipcomp": if let c = studio.projects.importFile(u) { studio.open(c); place = .page }
+            default: own.append(u)
+            }
+        }
+        bring(own, lib: lib)
+    }
+
+    /// Shows a kept picture in FIND's preview: the original when its disc is open, so "looks like" works too.
+    func look(_ item: ClipItem, lib: Library) {
+        if let e = KeptStore.shared.entry(for: item), e.disc == lib.keptDiscKey, lib.itemsByID[e.itemID] != nil { lib.selection = e.itemID }
+        else if let e = KeptStore.shared.entry(for: item), Digger.shared.item(e.itemID) != nil { lib.selection = e.itemID }      // so its page can be turned
+        else { lib.selection = item.id }
+        place = .find
+    }
+}
+
+struct ShellView: View {
+    @EnvironmentObject var lib: Library
+    @EnvironmentObject var studio: Studio
+    @EnvironmentObject var desk: Desk
+    @Environment(\.undoManager) private var undoManager
+
+    var body: some View {
+        GeometryReader { g in
+            let k = Ink.scale(g.size)
+            VStack(spacing: 0) {
+                Group {
+                    switch desk.place {
+                    case .think: ThinkView()
+                    case .find: FindView()
+                    case .page: PageView()
+                    }
+                }
+                .padding(.top, 60 * k).padding(.horizontal, 40 * k).padding(.bottom, 22 * k)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                Rule(width: 4)
+                KeptBar().frame(height: 118 * k)
+            }
+            .overlay(alignment: .topTrailing) { nav(k).padding(.top, 42 * k).padding(.trailing, 40 * k) }
+            .environment(\.k, k)
+        }
+        .foregroundStyle(.black).tint(.black)
+        .background(Color.white)
+        .ignoresSafeArea()
+        .preferredColorScheme(.light)
+        .sheet(isPresented: $studio.showExport) { ExportSheet() }
+        .onAppear { studio.undoManager = undoManager; follow(desk.place) }
+        .onChange(of: undoManager) { _, u in studio.undoManager = u }
+        .onChange(of: desk.place) { _, p in follow(p) }
+        .onChange(of: desk.spot(lib)) { a, b in desk.moved(from: a, to: b) }
+        .onDrop(of: [.fileURL, .url], isTargeted: nil) { providers in
+            // A picture from the wall, let go over the wall, is no import.
+            let from = providers.filter { !$0.hasItemConformingToTypeIdentifier(UTType.clipAsset.identifier) && $0.canLoadObject(ofClass: URL.self) }
+            guard !from.isEmpty else { return false }
+            Task {
+                var urls: [URL] = []
+                for p in from {
+                    if let u = await withCheckedContinuation({ (c: CheckedContinuation<URL?, Never>) in _ = p.loadObject(ofClass: URL.self) { u, _ in c.resume(returning: u) } }) { urls.append(u) }
+                }
+                desk.receive(urls, lib: lib, studio: studio)
+            }
+            return true
+        }
+        .alert("Problem", isPresented: Binding(get: { lib.errorMessage != nil }, set: { if !$0 { lib.errorMessage = nil } })) {
+            Button("OK") { lib.errorMessage = nil }
+        } message: { Text(lib.errorMessage ?? "") }
+    }
+
+    /// Menu shortcuts like ⌘C and ⌘+ follow the place you are in.
+    private func follow(_ p: Place) { studio.focusArea = p == .page ? .page : .library }
+
+    private func nav(_ k: CGFloat) -> some View {
+        HStack(spacing: 34 * k) {
+            ForEach(Place.allCases, id: \.self) { p in
+                Button {
+                    if p == .think && desk.place == .think { desk.sheet = nil }
+                    desk.place = p
+                } label: {
+                    Text(p.rawValue).ink(22, bold: true).padding(.bottom, 7 * k)
+                        .overlay(alignment: .bottom) { if desk.place == p { Rectangle().frame(height: 6 * k) } }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("⌘\(Place.allCases.firstIndex(of: p)! + 1)")
+            }
+        }
+    }
+}
