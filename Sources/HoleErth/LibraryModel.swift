@@ -892,7 +892,9 @@ extension Library {
         alert.addButton(withTitle: "Download")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let safe = disc.title.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        // The title comes from whoever uploaded the disc: one made of dots must not lead out of Downloads.
+        let clean = String(disc.title.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-").drop { $0 == "." })
+        let safe = clean.isEmpty ? disc.identifier : clean
         let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0].appendingPathComponent(safe, isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let files = disc.wholes
@@ -901,7 +903,7 @@ extension Library {
             do {
                 var local: [URL] = []
                 for (n, f) in files.enumerated() {
-                    let name = f.url.lastPathComponent.removingPercentEncoding ?? f.url.lastPathComponent
+                    let name = f.url.lastPathComponent      // decoded already; decoding twice could turn %2F into a folder
                     let dest = folder.appendingPathComponent(name)
                     local.append(dest)
                     remoteNote = "Downloading \(files.count > 1 ? "\(n + 1) of \(files.count)" : name)…"
@@ -934,12 +936,6 @@ enum Explore: String, CaseIterable, Identifiable {
         switch self {
         case .looksLike: "Looks Like"
         case .oppositeOf: "Opposite Of"
-        }
-    }
-    var icon: String {
-        switch self {
-        case .looksLike: "eye"
-        case .oppositeOf: "arrow.left.and.right"
         }
     }
     var help: String {
