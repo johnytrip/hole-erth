@@ -160,10 +160,17 @@ enum ArchiveOrg {
     // Every archive.org/download link first redirects to the server that stores the item, which costs ~2.4 s.
     // The server itself answers in ~0.7 s, so once one file of a disc image has been fetched, the rest go direct.
 
+    /// Only archive.org and its servers, only encrypted. Addresses also come out of answers and saved files, and those could say anything.
+    static func trusted(_ url: URL?) -> Bool {
+        guard let url, url.scheme?.lowercased() == "https", url.user == nil, url.password == nil, url.port == nil || url.port == 443,
+              let host = url.host?.lowercased() else { return false }
+        return host == "archive.org" || host.hasSuffix(".archive.org")
+    }
+
     private static let directLock = NSLock()
     /// "…/download/<id>/<container>" → server base; kept between launches (servers rarely move, and a miss falls back).
     nonisolated(unsafe) private static var direct: [String: String] = {
-        (try? Data(contentsOf: directFile)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+        ((try? Data(contentsOf: directFile)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]).filter { trusted(URL(string: $0.value)) }
     }()
     private static var directFile: URL { cacheRoot.appendingPathComponent("servers.json") }
     private static func saveDirect() {
@@ -211,7 +218,8 @@ enum ArchiveOrg {
     /// The item's storage server, from its metadata: every later file goes there directly.
     static func learnServer(id: String, meta: [String: Any], containers: [RemoteFile]) {
         guard let host = (meta["d1"] as? String) ?? (meta["server"] as? String), let dir = meta["dir"] as? String,
-              host.hasSuffix(".archive.org") else { return }
+              host.hasSuffix(".archive.org"), dir.hasPrefix("/"), !dir.contains(where: { "?#&\\ ".contains($0) }), !dir.contains(".."),
+              trusted(URL(string: "https://\(host)\(dir)")) else { return }
         directLock.lock()
         direct["https://archive.org/download/\(id)"] = "https://\(host)\(dir)"
         for c in containers {
@@ -223,7 +231,7 @@ enum ArchiveOrg {
     }
 
     private static func learnDirect(from url: URL, final: URL?) {
-        guard let final, final.host != "archive.org" else { return }
+        guard let final, trusted(final), final.host != "archive.org" else { return }
         let f = final.absoluteString
         let key: String, base: String
         if let p = containerParts(url), let r = f.range(of: "&file=") {
@@ -241,6 +249,9 @@ enum ArchiveOrg {
         guard let p = containerParts(url) else { return }
         directLock.lock(); direct[p.key] = nil; directLock.unlock()
     }
+
+    /// The most one answer may weigh: it is held in memory. Whole discs go to a file instead, see `download`.
+    static let largest = 256 << 20
 
     static func get(_ url: URL, timeout: TimeInterval = 60) throws -> Data {
         if let d = directURL(url) {
@@ -274,10 +285,18 @@ enum ArchiveOrg {
             if let range { req.setValue("bytes=\(range.lowerBound)-\(range.upperBound - 1)", forHTTPHeaderField: "Range"); req.cachePolicy = .reloadIgnoringLocalCacheData }
             let sem = DispatchSemaphore(value: 0)
             nonisolated(unsafe) var result: (Data?, URLResponse?, Error?) = (nil, nil, nil)
-            URLSession.shared.dataTask(with: req) { d, r, e in result = (d, r, e); sem.signal() }.resume()
-            sem.wait()
+            let task = URLSession.shared.dataTask(with: req) { d, r, e in result = (d, r, e); sem.signal() }
+            // A server that doesn't know ranges sends the whole disc: a small one is welcome.
+            let limit = range.map { max($0.count, 32 << 20) } ?? largest
+            var tooLarge = false
+            task.resume()
+            while sem.wait(timeout: .now() + 0.1) == .timedOut {
+                if !tooLarge, max(task.countOfBytesReceived, task.countOfBytesExpectedToReceive) > limit { tooLarge = true; task.cancel() }
+            }
+            if tooLarge { throw ArchiveError("This is too large to open from archive.org.") }
             let code = (result.1 as? HTTPURLResponse)?.statusCode ?? 0
             if let d = result.0, code == (range == nil ? 200 : 206) { learnDirect(from: url, final: result.1?.url); return d }
+            if let d = result.0, code == 200, let range { return Data(d.dropFirst(range.lowerBound).prefix(range.count)) }
             if code == 404 || code == 403 { throw ArchiveError(code == 404 ? "Not found on archive.org." : "archive.org doesn’t allow downloading this item.") }
             lastError = result.2 ?? ArchiveError("archive.org answered with error \(code).")
             guard attempt + 1 < attempts, code == 429 || code >= 500 || result.2 != nil else { break }
@@ -336,9 +355,11 @@ enum ArchiveOrg {
         p.waitUntilExit()
         guard p.terminationStatus == 0 else { throw ArchiveError("Couldn’t unpack \(file.lastPathComponent).") }
     }
+    private static let titlesLock = NSLock()
     nonisolated(unsafe) private static var titles: [String: String] = [:]
-    /// What a disc that was opened before is called. Main thread only.
+    /// What a disc that was opened before is called.
     static func discTitle(_ id: String) -> String? {
+        titlesLock.lock(); defer { titlesLock.unlock() }
         if let t = titles[id] { return t }
         struct Head: Decodable { let title: String }
         for f in [discFile(id), cacheRoot.appendingPathComponent("issues/\(id).disc.json")] {
@@ -495,14 +516,14 @@ enum ArchiveOrg {
 
     struct ListingRow { let url: URL; let path: String; let date: String?; let size: Int }
 
+    private static let row = try! NSRegularExpression(pattern: #"<a href="([^"]+)">([^<]+)</a>\s*<td>[^<]*<td>([^<]*)<td[^>]*>(\d*)"#)
     /// Parses archive.org’s “files inside this disc image” page.
     static func parseListing(_ html: String) -> [ListingRow] {
-        let re = try! NSRegularExpression(pattern: #"<a href="([^"]+)">([^<]+)</a>\s*<td>[^<]*<td>([^<]*)<td[^>]*>(\d*)"#)
         let ns = html as NSString
-        return re.matches(in: html, range: NSRange(location: 0, length: ns.length)).compactMap { m in
+        return row.matches(in: html, range: NSRange(location: 0, length: ns.length)).compactMap { m in
             var href = ns.substring(with: m.range(at: 1))
             if href.hasPrefix("//") { href = "https:" + href }
-            guard let u = URL(string: href.replacingOccurrences(of: "&amp;", with: "&")) else { return nil }
+            guard let u = URL(string: href.replacingOccurrences(of: "&amp;", with: "&")), trusted(u) else { return nil }
             let path = unescape(ns.substring(with: m.range(at: 2)))
             guard !path.hasSuffix("/") else { return nil }
             let date = ns.substring(with: m.range(at: 3)).prefix(10)

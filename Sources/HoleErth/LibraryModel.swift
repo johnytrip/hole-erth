@@ -890,6 +890,27 @@ extension Library {
         return (d.id, e.itemID)
     }
 
+    /// The folder a disc is saved in, made if needed. It is called like the disc. Two discs can have one title, so a hidden note in it
+    /// says whose it is: a stopped download goes on in its own folder, and never takes another disc's files for its own.
+    nonisolated static func home(for disc: RemoteDisc, in downloads: URL) -> URL {
+        let fm = FileManager.default
+        // The title comes from whoever uploaded the disc: one made of dots must not lead out of Downloads.
+        let clean = String(disc.title.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-").drop { $0 == "." })
+        func mine(_ u: URL) -> Bool {
+            if let note = try? String(contentsOf: u.appendingPathComponent(".archive.org"), encoding: .utf8) { return note == disc.identifier }
+            guard let there = try? fm.contentsOfDirectory(atPath: u.path) else { return !fm.fileExists(atPath: u.path) }
+            // Saved before there were notes: known by a file of the same name and size.
+            return there.allSatisfy { $0 == ".DS_Store" } || disc.wholes.contains { f in
+                f.size > 0 && (try? fm.attributesOfItem(atPath: u.appendingPathComponent(f.url.lastPathComponent).path))?[.size] as? Int == f.size
+            }
+        }
+        var folder = downloads.appendingPathComponent(clean.isEmpty ? disc.identifier : clean, isDirectory: true)
+        if !mine(folder) { folder = downloads.appendingPathComponent((clean.isEmpty ? "" : clean + " ") + "(\(disc.identifier))", isDirectory: true) }
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? Data(disc.identifier.utf8).write(to: folder.appendingPathComponent(".archive.org"))
+        return folder
+    }
+
     /// Downloads the whole disc into Downloads and opens it from there.
     func keepOffline(_ which: RemoteDisc? = nil) {
         guard let disc = which ?? remote, downloading == nil else { return }
@@ -900,11 +921,7 @@ extension Library {
         alert.addButton(withTitle: "Download")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        // The title comes from whoever uploaded the disc: one made of dots must not lead out of Downloads.
-        let clean = String(disc.title.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-").drop { $0 == "." })
-        let safe = clean.isEmpty ? disc.identifier : clean
-        let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0].appendingPathComponent(safe, isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = Self.home(for: disc, in: FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0])
         let files = disc.wholes
         downloading = 0
         Task {

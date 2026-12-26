@@ -112,7 +112,8 @@ enum WMFRenderer {
             return CGPoint(x: (CGFloat(x) - org.x) * sx(), y: (CGFloat(y) - org.y) * sy())
         }
         func color(_ o: Int) -> CGColor {
-            CGColor(red: CGFloat(d[d.startIndex + o]) / 255, green: CGFloat(d[d.startIndex + o + 1]) / 255,
+            guard o + 3 <= d.count else { return CGColor(gray: 0, alpha: 1) }       // the file ends here
+            return CGColor(red: CGFloat(d[d.startIndex + o]) / 255, green: CGFloat(d[d.startIndex + o + 1]) / 255,
                     blue: CGFloat(d[d.startIndex + o + 2]) / 255, alpha: 1)
         }
         func add(_ o: Obj) {
@@ -205,7 +206,7 @@ enum WMFRenderer {
             case 0x0142, 0x01F9: add(.brush(CGColor(gray: 0.6, alpha: 1)))
             case 0x02FB:
                 let height = CGFloat(abs(i16(d, a))), esc = Double(i16(d, a + 4)), weight = i16(d, a + 8)
-                let italic = d[d.startIndex + a + 10] != 0
+                let italic = a + 10 < end && d[d.startIndex + a + 10] != 0
                 var nameBytes: [UInt8] = []
                 var q = a + 18
                 while q < end, d[d.startIndex + q] != 0, nameBytes.count < 32 { nameBytes.append(d[d.startIndex + q]); q += 1 }
@@ -341,7 +342,8 @@ enum EPSPreview {
         let lines = rest.split(whereSeparator: { $0 == "\n" || $0 == "\r" })
         guard let first = lines.first else { return nil }
         let nums = first.split(separator: " ").compactMap { Int($0) }
-        guard nums.count >= 3, nums[0] > 0, nums[1] > 0, [1, 2, 4, 8].contains(nums[2]) else { return nil }
+        guard nums.count >= 3, nums[0] > 0, nums[1] > 0, [1, 2, 4, 8].contains(nums[2]),
+              nums[0] <= 16_384, nums[1] <= 16_384, nums[0] * nums[1] <= ImageDecoder.mostPoints else { return nil }
         let w = nums[0], h = nums[1], depth = nums[2]
         var hex: [UInt8] = []
         for line in lines.dropFirst() {

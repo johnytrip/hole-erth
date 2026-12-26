@@ -13,7 +13,7 @@ enum IllustratorFile {
         for key in ["%%HiResBoundingBox:", "%%BoundingBox:"] where box == nil {
             guard let p = find(key) else { continue }
             let line = b[p...].prefix { $0 != 10 && $0 != 13 }
-            let n = String(decoding: line, as: UTF8.self).split(separator: " ").compactMap { Double($0) }
+            let n = String(decoding: line, as: UTF8.self).split(separator: " ").compactMap { Double($0) }.filter { abs($0) < 1_000_000 }       // also leaves out “nan” and “inf”
             if n.count >= 4, n[2] > n[0], n[3] > n[1] { box = CGRect(x: n[0], y: n[1], width: n[2] - n[0], height: n[3] - n[1]) }
         }
         guard let box, let start = find("%%EndSetup") ?? find("%%EndProlog") else { return nil }
@@ -68,7 +68,7 @@ enum IllustratorFile {
             while i < b.count, b[i] > 32, ![0x28, 0x5B, 0x5D, 0x7B, 0x7D, 0x25].contains(b[i]) { i += 1 }
             if i == s { i += 1; continue }
             let word = String(decoding: b[s..<i], as: UTF8.self)
-            if let n = Double(word) { nums.append(CGFloat(n)); continue }
+            if let n = Double(word) { nums.append(n.isFinite ? min(1e7, max(-1e7, CGFloat(n))) : 0); continue }
             let n = nums.count
             switch word {
             case "m" where n >= 2: at = p(2); path.move(to: at)

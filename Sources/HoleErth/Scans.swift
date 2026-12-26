@@ -1,4 +1,5 @@
 import Foundation
+import Compression
 import CoreGraphics
 import ImageIO
 
@@ -195,7 +196,16 @@ enum Scans {
         for flag: UInt8 in [8, 16] where b[3] & flag != 0 { while o < b.count && b[o] != 0 { o += 1 }; o += 1 }
         if b[3] & 2 != 0 { o += 2 }
         guard o < b.count - 8 else { return nil }
-        return try? (Data(b[o..<(b.count - 8)]) as NSData).decompressed(using: .zlib) as Data
+        // The last four bytes say how much is inside. The words of the thickest book are a few megabytes.
+        let e = b.count - 4, packed = b.count - 8 - o
+        var size = 0
+        for k in 0..<4 { size |= Int(b[e + k]) << (8 * k) }
+        guard size > 0, size <= 128 << 20, size <= (packed + 1) * ZipArchive.tightest else { return nil }
+        var out = Data(count: size)
+        let written = out.withUnsafeMutableBytes { to in b.withUnsafeBufferPointer { from in
+            compression_decode_buffer(to.bindMemory(to: UInt8.self).baseAddress!, size, from.baseAddress! + o, packed, nil, COMPRESSION_ZLIB)
+        } }
+        return written == size ? out : nil
     }
 }
 
@@ -313,7 +323,7 @@ extension ArchiveOrg {
         nonisolated(unsafe) var result: (Data?, URLResponse?, Error?) = (nil, nil, nil)
         let task = URLSession.shared.dataTask(with: req) { d, r, e in result = (d, r, e); sem.signal() }
         task.resume()
-        while sem.wait(timeout: .now() + 0.25) == .timedOut { if stop.get() { task.cancel() } }
+        while sem.wait(timeout: .now() + 0.25) == .timedOut { if stop.get() || task.countOfBytesReceived > largest { task.cancel() } }
         let code = (result.1 as? HTTPURLResponse)?.statusCode ?? 0
         guard let d = result.0, code == 200 else { throw result.2 ?? ArchiveError("archive.org answered with error \(code).") }
         return d

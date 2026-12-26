@@ -103,5 +103,6 @@ Not in the script: the menus (`--menu-test`, which starts the full app) and send
 - Cut-outs sometimes leave a piece of the background behind.
 - Packed discs on archive.org show only their cover until you save them on the Mac.
 - Books that archive.org only lends are hidden.
-- ZIP files that lie inside a disc on archive.org, and CorelDRAW files, are not read yet.
+- Of the ZIP files inside a disc on archive.org, the app opens up to 800, and none over 3 MB. Save the disc on the Mac to see the rest.
+- CorelDRAW files, and ZIP files inside other ZIP files, are not read.
 - The tests imitate a drag from Finder. They don't do a real one.

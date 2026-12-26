@@ -17,6 +17,8 @@ extension SelfTest {
         check(ArchiveOrg.link("rabbit") == nil && ArchiveOrg.link("https://example.com/details/x1") == nil && ArchiveOrg.link("archive.org") == nil, "words and other sites are no links")
         check(ArchiveOrg.looksLikeLink("https://arch") && !ArchiveOrg.looksLikeLink("archive") && !ArchiveOrg.looksLikeLink("http error"), "half a link isn't searched for")
 
+        damageTest(check)
+
         // Discs in every shape archive.org can't look into. Made here with macOS's own tools.
         let discs = AssetStore.baseDirectory.appendingPathComponent("disc shapes", isDirectory: true), src = discs.appendingPathComponent("src", isDirectory: true)
         try? FileManager.default.createDirectory(at: src.appendingPathComponent("Animals/Farm"), withIntermediateDirectories: true)
@@ -76,7 +78,7 @@ extension SelfTest {
             p.arguments = ["-c", "--format", "zip", "-f", pack.path, "-C", from.path, "out"]; try? p.run(); p.waitUntilExit()
             _ = try? Library.unpack([pack], in: target)
         }
-        check(FileManager.default.fileExists(atPath: target.appendingPathComponent("out/escape.txt").path) && !FileManager.default.fileExists(atPath: beside.appendingPathComponent("escape.txt").path), "a link in one ZIP doesn't lead the next first out of the folder")
+        check(FileManager.default.fileExists(atPath: target.appendingPathComponent("out/escape.txt").path) && !FileManager.default.fileExists(atPath: beside.appendingPathComponent("escape.txt").path), "a link in one ZIP doesn't lead the next one out of the folder")
         for (name, kind) in [("mac", ["-fs", "HFS+", "-layout", "SPUD"]), ("floppy", ["-fs", "MS-DOS FAT12", "-layout", "NONE"])] {
             let out = discs.appendingPathComponent(name + ".dmg"); try? FileManager.default.removeItem(at: out)
             let ok = run(["create", "-size", name == "mac" ? "4m" : "1440k", "-format", "UDTO", "-srcfolder", src.path, "-volname", "X", "-ov"] + kind + [out.path]), at = [out, discs.appendingPathComponent(name + ".dmg.cdr")].first { FileManager.default.fileExists(atPath: $0.path) }
@@ -218,6 +220,99 @@ extension SelfTest {
         _ = covers([], []); check(co.note == "Tick where to look.", "no pile ticked")
         for (k, v) in zip(keys, saved) { if let v { UserDefaults.standard.set(v, forKey: k) } else { UserDefaults.standard.removeObject(forKey: k) } }
         print(bad == 0 ? "all fine" : "\(bad) FAILED"); exit(bad == 0 ? 0 : 1)
+    }
+
+    /// Part of `--shell-test`: broken and lying files, made here. Each must be refused, and none may stop the app or fill its memory.
+    static func damageTest(_ check: (Bool, String) -> Void) {
+        let fm = FileManager.default, dir = AssetStore.baseDirectory.appendingPathComponent("damage", isDirectory: true)
+        try? fm.removeItem(at: dir); try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        func le(_ v: Int, _ n: Int) -> [UInt8] { (0..<n).map { UInt8(truncatingIfNeeded: v >> min(63, 8 * $0)) } }
+        /// Numbers in a row, each as so many bytes: [value, bytes, value, bytes…].
+        func row(_ n: [Int]) -> [UInt8] { stride(from: 0, to: n.count, by: 2).flatMap { le(n[$0], n[$0 + 1]) } }
+        func deflated(_ d: Data) -> Data { ((try? (d as NSData).compressed(using: .zlib)) ?? NSData()) as Data }
+
+        // ZIPs
+        func zip(_ name: String, _ body: Data, method: Int = 8, claims: Int, large: Bool = false) -> URL {
+            let n = Array("A.GIF".utf8), max32 = 0xFFFF_FFFF
+            var z = Data(row([0x04034B50, 4, 20, 2, 0, 2, method, 2, 0, 8, body.count, 4, large ? max32 : claims, 4, n.count, 2, 0, 2]))
+            z += n; z += body
+            let start = z.count, extra: [UInt8] = large ? row([1, 2, 24, 2, claims, 8, body.count, 8, 0, 8]) : []
+            z += row([0x02014B50, 4, 20, 2, 20, 2, 0, 2, method, 2, 0, 8, large ? max32 : body.count, 4, large ? max32 : claims, 4])
+            z += row([n.count, 2, extra.count, 2, 0, 10, large ? max32 : 0, 4]); z += n; z += extra
+            let size = z.count - start, at = z.count
+            if large {
+                z += row([0x06064B50, 4, 44, 8, 45, 2, 45, 2, 0, 8, 1, 8, 1, 8, size, 8, start, 8])
+                z += row([0x07064B50, 4, 0, 4, at, 8, 1, 4])
+            }
+            z += row([0x06054B50, 4, 0, 4, large ? 0xFFFF : 1, 2, large ? 0xFFFF : 1, 2, large ? max32 : size, 4, large ? max32 : start, 4, 0, 2])
+            let u = dir.appendingPathComponent(name); try? z.write(to: u); return u
+        }
+        func opened(_ u: URL, prefix: Int? = nil) -> Data? {
+            guard let (e, shift) = try? ZipArchive.entries(at: u), e.count == 1 else { return nil }
+            return try? ZipArchive.extract(e[0], shift: shift, from: u, prefix: prefix)
+        }
+        let words = Data((0..<5000).map { UInt8($0 % 50) }), tight = deflated(words)
+        check(opened(zip("good.zip", tight, claims: 5000)) == words && opened(zip("stored.zip", words, method: 0, claims: 5000)) == words, "ordinary ZIPs open")
+        check(opened(zip("good.zip", tight, claims: 5000), prefix: 100) == words.prefix(100), "and only their first bytes, when that is enough")
+        check(opened(zip("large.zip", tight, claims: 5000, large: true)) == words, "so do ZIPs written the way large ones are (ZIP64)")
+        check(opened(zip("liar.zip", tight, claims: 200_000_000)) == nil && opened(zip("giant.zip", Data(count: 400_000), claims: 400_000_000)) == nil, "a ZIP that claims to hold far too much is refused")
+
+        // Packed text
+        func gz(_ body: Data, _ claims: Int) -> Data { var d = Data([0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 3]); d += body; d += row([0, 4, claims, 4]); return d }
+        check(Scans.gunzip(gz(tight, 5000)) == words && Scans.gunzip(gz(tight, 100_000_000)) == nil && Scans.gunzip(gz(tight, 0xFFFF_FFFF)) == nil, "packed text opens, unless its size is a lie")
+
+        // Old pictures
+        func pcx(_ w: Int, _ h: Int, bits: Int = 8, planes: Int = 1, line: Int) -> Data {
+            var d = [UInt8](repeating: 1, count: 128 + 64); d[0] = 10; d[1] = 5; d[2] = 1; d[3] = UInt8(bits); d.replaceSubrange(4..<12, with: row([0, 4, w - 1, 2, h - 1, 2])); d[65] = UInt8(planes); d.replaceSubrange(66..<68, with: le(line, 2)); return Data(d)
+        }
+        check(PCXDecoder.decode(pcx(8, 8, line: 8))?.width == 8 && PCXDecoder.decode(pcx(8, 8, planes: 3, line: 8)) != nil, "PCX pictures open")
+        check([pcx(8, 8, planes: 255, line: 8), pcx(8, 8, bits: 0, line: 8), pcx(8000, 8000, planes: 4, line: 65535)].allSatisfy { PCXDecoder.info($0) == nil && PCXDecoder.decode($0) == nil }, "but not with an impossible header")
+        func film(_ w: Int, _ h: Int, _ chunk: [UInt8]) -> Data {
+            var d = [UInt8](repeating: 0, count: 128); d[4] = 0x12; d[5] = 0xAF; d[6] = 1; d.replaceSubrange(8..<12, with: row([w, 2, h, 2]))
+            d += row([22 + chunk.count, 4, 0xF1FA, 2, 1, 2, 0, 8, 6 + chunk.count, 4, 7, 2]); d += chunk
+            return Data(d)
+        }
+        check(FlicDecoder.info(film(65535, 65535, [])) == nil && FlicDecoder(data: film(65535, 65535, [])) == nil, "a film that claims four billion points is refused")
+        check(FlicDecoder(data: film(8, 8, [1, 0, 1, 0x80]))?.nextFrame() != nil, "a film that was cut off shows what there is")
+        func wmf(_ kind: Int, _ body: [UInt8]) -> Data {
+            Data(row([0x9AC6CDD7, 4, 0, 2, 0, 4, 100, 2, 100, 2, 96, 2, 0, 6, 1, 2, 9, 2, 0x300, 2, 0, 12, 3 + body.count / 2, 4, kind, 2]) + body)
+        }
+        check([wmf(0x02FB, [10, 0]), wmf(0x02FA, []), wmf(0x02FC, [0, 0]), wmf(0x0209, []), wmf(0x0F43, [0, 0]), wmf(0x0538, [255, 255])].allSatisfy { WMFRenderer.rasterize($0) != nil }, "drawings that were cut off show what there is")
+        func eps(_ s: String) -> Data { Data(("%!PS-Adobe-2.0 EPSF-1.2\n" + s).utf8) }
+        check(EPSPreview.epsi(eps("%%BeginPreview: 8 1 1 1\n% FF\n%%EndPreview\n")) != nil, "an EPS shows its small preview")
+        check(["9223372036854775807 2 8 1", "4611686018427387904 4 8 1", "16000 16000 8 1"].allSatisfy { EPSPreview.epsi(eps("%%BeginPreview: \($0)\n% FF\n%%EndPreview\n")) == nil }, "but not one larger than any screen")
+        func drawing(_ box: String, _ steps: String) -> CGImage? { IllustratorFile.draw(eps("%%Creator: Adobe Illustrator 88\n%%BoundingBox: \(box)\n%%EndSetup\n\(steps)\n0 0 m 50 50 L 0 50 L f\n%%Trailer\n")) }
+        check(["nan nan nan nan", "0 0 inf inf", "0 0 1e300 1"].allSatisfy { drawing($0, "") == nil } && drawing("0 0 100 100", "1e300 J nan j inf w 1e300 1e300 m") != nil, "nor a drawing whose size is no number")
+        check(SVGPicture.size(Data(#"<svg xmlns="http://www.w3.org/2000/svg" width="1e30" height="1e30"/>"#.utf8)).map { $0.width < 1_000_000 } ?? true, "nor one the size of a planet")
+        check(ICODecoder.decode(Data(row([0, 2, 1, 2, 1, 2, 16, 1, 16, 1, 0, 2, 1, 2, 8, 2, 1, 4, 22, 4, 0x89, 1]))) == nil, "nor an icon of one byte")
+
+        // Discs
+        func disc(_ d: Data) -> [DiscImage.File]? { (try? DiscImage(url: dir, bytes: { d.subdata(in: min($0.lowerBound, d.count)..<min($0.upperBound, d.count)) }))?.files() }
+        var mac = Data(count: 80_000); mac.replaceSubrange(1024..<1026, with: [0x48, 0x2B]); mac.replaceSubrange(1064..<1068, with: [255, 255, 255, 255]); mac.replaceSubrange(1312..<1320, with: [UInt8](repeating: 255, count: 8))
+        check(disc(mac)?.isEmpty == true, "a Macintosh disc with impossible numbers is empty")
+        var floppy = Data(count: 100 * 512); floppy.replaceSubrange(11..<24, with: row([512, 2, 1, 1, 1, 2, 1, 1, 16, 2, 100, 2, 0xF0, 1, 1, 2]))
+        var inside: [UInt8] = []
+        for n in 0..<16 { inside += Array("LOOP\(n)      ".utf8.prefix(11)); inside += row([0x10, 1, 0, 14, 2, 2, 0, 4]) }
+        for at in [1024, 1536] { floppy.replaceSubrange(at..<(at + 512), with: inside) }        // the first folder, and the one it leads to, which leads to itself
+        floppy.replaceSubrange(515..<518, with: [0xFF, 0x0F, 0])
+        check(disc(floppy)?.isEmpty == true, "a floppy with a folder inside itself comes to an end")
+
+        // Addresses
+        let ok = ["https://archive.org/x", "https://ia800.us.archive.org/1/items/x"], not = ["http://archive.org/x", "https://archive.org.example.com/", "https://evilarchive.org/", "https://me:you@ia1.archive.org/", "https://ia1.archive.org:8080/", "file:///etc/hosts"]
+        check(ok.allSatisfy { ArchiveOrg.trusted(URL(string: $0)) } && !not.contains { ArchiveOrg.trusted(URL(string: $0)) } && !ArchiveOrg.trusted(nil), "only archive.org itself is trusted")
+        let rows = ArchiveOrg.parseListing(["//archive.org/download/a/b.iso/C.GIF", "https://example.com/D.GIF", "http://127.0.0.1/E.GIF"].map { "<tr><td><a href=\"\($0)\">\(($0 as NSString).lastPathComponent)</a><td><td>1994-01-01 10:00<td id=\"size\">12</tr>" }.joined())
+        check(rows.map(\.path) == ["C.GIF"], "a disc's list leads nowhere else: \(rows.map(\.path))")
+
+        // Saving two discs with one title
+        func save(_ id: String, _ title: String) -> String { let u = Library.home(for: RemoteDisc(identifier: id, title: title), in: dir); return u.deletingLastPathComponent().standardizedFileURL == dir.standardizedFileURL ? u.lastPathComponent : "outside" }
+        check(save("one", "Clip Art") == "Clip Art" && save("two", "Clip Art") == "Clip Art (two)" && save("one", "Clip Art") == "Clip Art" && save("two", "Clip Art") == "Clip Art (two)", "two discs with one title get a folder each, and find it again")
+        check(save("dots", "../..") == "-.." && save("none", "..") == "none", "a title can't lead out of Downloads")
+        var raw = Data()
+        for n in 0..<4 { raw += row([0, 1, -1, 10, 0, 2, 2, 1, n, 1, 1, 1]); raw += Data(repeating: UInt8(n), count: 2048); raw += Data(count: 288) }
+        let bin = dir.appendingPathComponent("disc.bin"), iso = dir.appendingPathComponent("disc.iso"); try? raw.write(to: bin); try? words.write(to: iso)
+        let plain = try? DiscImage.plain(bin)
+        check(plain?.lastPathComponent == "disc 2.iso" && (try? Data(contentsOf: iso)) == words && plain.flatMap { try? Data(contentsOf: $0) }?.count == 4 * 2048
+              && !((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).contains { $0.hasSuffix(".part") }, "a raw copy leaves the disc image beside it alone, and nothing half done")
     }
 
     /// `--disc-test <scratch> <archive.org item> <word>`: opens a disc online, checks that its pictures can be read, looks through it and searches it. Goes online.
