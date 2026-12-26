@@ -96,10 +96,19 @@ enum WMFRenderer {
         let placeable = d[d.startIndex] == 0xD7
         let frame = h.bounds
 
-        func sx() -> CGFloat { placeable ? size.width / frame.width : size.width / ext.width }
-        func sy() -> CGFloat { placeable ? size.height / frame.height : size.height / ext.height }
+        /// Some files give the frame in one unit and draw in another: same shape, different size. Then the drawing's own window fills the frame.
+        var ownUnits = false
+        func measure() {
+            let w = abs(ext.width), h = abs(ext.height), f = frame.width / max(1, frame.height)
+            ownUnits = placeable && w > 50 && h > 50 && abs(w / h / f - 1) < 0.03 && abs(w / frame.width - 1) > 0.05
+        }
+        func sx() -> CGFloat { placeable && !ownUnits ? size.width / frame.width : size.width / ext.width }
+        func sy() -> CGFloat { placeable && !ownUnits ? size.height / frame.height : size.height / ext.height }
         func pt(_ x: Int, _ y: Int) -> CGPoint {
-            if placeable { return CGPoint(x: (CGFloat(x) - frame.minX) * sx(), y: (CGFloat(y) - frame.minY) * sy()) }
+            if placeable && !ownUnits {      // a negative window extent means that axis runs the other way: many drawings count height from the bottom up
+                return CGPoint(x: (ext.width < 0 ? frame.maxX - CGFloat(x) : CGFloat(x) - frame.minX) * sx(),
+                               y: (ext.height < 0 ? frame.maxY - CGFloat(y) : CGFloat(y) - frame.minY) * sy())
+            }
             return CGPoint(x: (CGFloat(x) - org.x) * sx(), y: (CGFloat(y) - org.y) * sy())
         }
         func color(_ o: Int) -> CGColor {
@@ -183,7 +192,7 @@ enum WMFRenderer {
             case 0x020B: org = CGPoint(x: i16(d, a + 2), y: i16(d, a))
             case 0x020C:
                 let ex = CGFloat(i16(d, a + 2)), ey = CGFloat(i16(d, a))
-                if ex != 0 && ey != 0 { ext = CGSize(width: ex, height: ey) }
+                if ex != 0 && ey != 0 { ext = CGSize(width: ex, height: ey); measure() }
             case 0x0106: winding = u16(d, a) == 2
             case 0x0209: textColor = color(a)
             case 0x012E: textAlign = u16(d, a)
@@ -219,7 +228,7 @@ enum WMFRenderer {
             case 0x01F0:
                 let i = u16(d, a); if i < objects.count { objects[i] = nil }
             case 0x001E: stack.append((pen.0, pen.1, brush, pos, org, ext))
-            case 0x0127: if let s = stack.popLast() { pen = (s.0, s.1); brush = s.2; pos = s.3; org = s.4; ext = s.5 }
+            case 0x0127: if let s = stack.popLast() { pen = (s.0, s.1); brush = s.2; pos = s.3; org = s.4; ext = s.5; measure() }
             case 0x0214: pos = pt(i16(d, a + 2), i16(d, a))
             case 0x0213:
                 let q = pt(i16(d, a + 2), i16(d, a))
@@ -321,7 +330,7 @@ enum EPSPreview {
             }
             return nil
         }
-        return epsi(d)
+        return epsi(d) ?? IllustratorFile.draw(d)
     }
 
     /// `%%BeginPreview: w h depth lines` followed by `% hexdata` lines.

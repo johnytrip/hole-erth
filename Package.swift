@@ -2,9 +2,9 @@
 import PackageDescription
 
 let package = Package(
-    name: "ClipDisc",
+    name: "HoleErth",
     platforms: [.macOS(.v14)],
     targets: [
-        .executableTarget(name: "ClipDisc", path: "Sources/ClipDisc")
+        .executableTarget(name: "HoleErth", path: "Sources/HoleErth")
     ]
 )

@@ -100,13 +100,18 @@ struct Layer: Codable, Identifiable, Hashable {
     var trim = true
     var tone: Duotone?
     var locked = false
+    var text: String?          // a slogan: words instead of a picture, moved and turned like one
+    var font: String?          // its font, by PostScript name; none is the usual heavy condensed one
+
+    var isText: Bool { text != nil }
+    static func slogan(_ t: String, frame: CGRect) -> Layer { Layer(asset: AssetRef(key: "text", name: t, itemID: nil), frame: frame, text: t) }
 
     var cacheKey: String { "\(asset.key)|\(knockout)|\(trim)|\(tone.map { $0.ink.hex + $0.paper.hex } ?? "-")" }
 }
 
 struct Composition: Codable, Identifiable {
     var id = UUID()
-    var name = "Untitled Moodboard"
+    var name = "Untitled"
     var created = Date()
     var modified = Date()
     var paper = "A4"
@@ -117,6 +122,7 @@ struct Composition: Codable, Identifiable {
     var showGrid = true
     var snap = true
     var crisp = true
+    private var slogan: String?        // pages made before slogans were layers had one, along the bottom
     var layers: [Layer] = []   // drawing order: last is on top
     var assets: [String: Data] = [:]   // embedded PNG of every picture used (originals stay untouched)
     var preview: Data?
@@ -126,9 +132,81 @@ struct Composition: Codable, Identifiable {
         return landscape ? CGSize(width: p.height, height: p.width) : CGSize(width: p.width, height: p.height)
     }
     var usedKeys: Set<String> { Set(layers.map(\.asset.key)) }
+    /// The slogans on the page, bottom to top.
+    var slogans: [String] { layers.compactMap(\.text) }
+
+    /// Room for a new slogan: as wide as the margins allow, at the bottom, or above the slogans already there.
+    func sloganRect(_ t: String, at point: CGPoint? = nil) -> CGRect {
+        let e = CompositionRenderer.extent(t), s = size
+        let em = min((s.width - 2 * margin) / max(0.01, e.width), s.height * 0.16), w = e.width * em, h = (e.up + e.down) * em
+        if let p = point { return CGRect(x: p.x - w / 2, y: p.y - h / 2, width: w, height: h) }
+        var r = CGRect(x: (s.width - w) / 2, y: s.height - margin - h, width: w, height: h)
+        while let hit = layers.first(where: { $0.isText && $0.frame.insetBy(dx: 0, dy: 0.5).intersects(r) }) {
+            r.origin.y = hit.frame.minY - h
+            if r.minY < margin { return CGRect(x: r.minX, y: (s.height - h) / 2, width: w, height: h) }      // the page is full of words
+        }
+        return r
+    }
+    /// The one slogan of an older page becomes a layer, right where it was.
+    var upgraded: Composition {
+        guard let t = slogan?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return self }
+        var c = self
+        c.slogan = nil
+        c.layers.append(.slogan(t, frame: c.sloganRect(t)))
+        return c
+    }
     var usedItemIDs: [String] { layers.compactMap(\.asset.itemID) }
     var isEmpty: Bool { layers.isEmpty }
     func index(_ id: UUID) -> Int? { layers.firstIndex { $0.id == id } }
+
+    /// What the page looked like before its paper last changed, and right after.
+    private struct Turned: Codable {
+        var paper: String, landscape: Bool, shrunk: Double?
+        var before: [UUID: CGRect], after: [UUID: CGRect]
+    }
+    private var turned: Turned?
+    private var shrunk: Double?        // how much smaller than its own size the arrangement is, to fit this paper
+
+    /// Another paper, or the same one turned. The arrangement moves as one piece, so nothing in it shifts.
+    /// It gets smaller only when it wouldn't fit, and going back brings back exactly what was there.
+    mutating func change(paper id: String, landscape wide: Bool) {
+        let before = Dictionary(uniqueKeysWithValues: layers.map { ($0.id, $0.frame) }), old = size
+        let left = (paper, landscape, shrunk)
+        paper = id; landscape = wide
+        if let t = turned, t.paper == id, t.landscape == wide, t.after == before {
+            for i in layers.indices { layers[i].frame = t.before[layers[i].id]! }
+            shrunk = t.shrunk
+        } else {
+            let page = CGRect(origin: .zero, size: old), new = size
+            let grow = ((new.width * new.height) / (old.width * old.height)).squareRoot()      // A4 to A3: 1.41, turned: 1
+            var k = grow / (shrunk ?? 1)
+            // The part you can see has to stay on the page, and as far from the edge as it was.
+            var seen = CGRect.null
+            for l in layers {
+                let a = l.rotation * .pi / 180, f = l.frame
+                let w = abs(f.width * cos(a)) + abs(f.height * sin(a)), h = abs(f.width * sin(a)) + abs(f.height * cos(a))
+                let r = CGRect(x: f.midX - w / 2, y: f.midY - h / 2, width: w, height: h).intersection(page)
+                if !r.isNull { seen = seen.union(r) }
+            }
+            var dx = 0.0, dy = 0.0
+            if !seen.isNull, seen.width > 0, seen.height > 0 {
+                let edge = max(0, min(margin, seen.minX, seen.minY, old.width - seen.maxX, old.height - seen.maxY)) * grow
+                k = min(k, (new.width - 2 * edge) / seen.width, (new.height - 2 * edge) / seen.height)
+                func push(_ lo: Double, _ hi: Double, _ from: Double, _ to: Double) -> Double {
+                    let a = to / 2 + (lo - from / 2) * k, b = to / 2 + (hi - from / 2) * k
+                    return a < edge ? edge - a : b > to - edge ? to - edge - b : 0
+                }
+                dx = push(seen.minX, seen.maxX, old.width, new.width); dy = push(seen.minY, seen.maxY, old.height, new.height)
+            }
+            for i in layers.indices {
+                let f = layers[i].frame
+                layers[i].frame = CGRect(x: new.width / 2 + (f.minX - old.width / 2) * k + dx, y: new.height / 2 + (f.minY - old.height / 2) * k + dy,
+                                         width: f.width * k, height: f.height * k)
+            }
+            shrunk = (shrunk ?? 1) * k / grow
+        }
+        turned = Turned(paper: left.0, landscape: left.1, shrunk: left.2, before: before, after: Dictionary(uniqueKeysWithValues: layers.map { ($0.id, $0.frame) }))
+    }
 
     // Grid geometry (mm)
     func cellRect(_ r: GridRect) -> CGRect {
@@ -287,8 +365,6 @@ struct VectorArt {
         }
         return (buf, w, h)
     }
-
-    var rectCount: Int { shapes.reduce(0) { $0 + $1.rects.count } }
 }
 
 // MARK: - Rendering & export
@@ -302,14 +378,23 @@ enum CompositionRenderer {
         ctx.setFillColor(comp.background.cg)
         ctx.fill(CGRect(origin: .zero, size: comp.size))
         ctx.interpolationQuality = comp.crisp ? .none : .high
-        for l in comp.layers {
-            guard let img = CompositionImages.shared.image(l, in: comp) else { continue }
+        for l in comp.layers { drawLayer(l, comp, in: ctx, vectors: vectors) }
+    }
+
+    /// One picture, in the same top-left millimetre space as `draw`.
+    static func drawLayer(_ l: Layer, _ comp: Composition, in ctx: CGContext, vectors: Bool = false, opacity: Bool = true) {
+        if let t = l.text { drawText(t, l, comp, in: ctx, opacity: opacity); return }
+        do {
+            guard let img = CompositionImages.shared.image(l, in: comp) else { return }
             let f = l.frame
             ctx.saveGState()
             ctx.translateBy(x: f.midX, y: f.midY)
             ctx.rotate(by: l.rotation * .pi / 180)
             ctx.scaleBy(x: l.flipH ? -1 : 1, y: l.flipV ? -1 : 1)
-            ctx.setAlpha(l.opacity)
+            ctx.setAlpha(opacity ? l.opacity : 1)
+            // Square pixels are for enlarging. A scan made smaller by skipping pixels would only turn ragged.
+            let t = ctx.ctm, perMM = hypot(t.a, t.b)
+            if comp.crisp, f.width * perMM < Double(img.width) { ctx.interpolationQuality = .high }
             if vectors, let v = CompositionImages.shared.vector(l, in: comp) {
                 ctx.translateBy(x: -f.width / 2, y: -f.height / 2)
                 ctx.scaleBy(x: f.width / Double(v.width), y: f.height / Double(v.height))
@@ -323,6 +408,64 @@ enum CompositionRenderer {
             }
             ctx.restoreGState()
         }
+    }
+
+    // MARK: Slogans
+
+    static let sloganFonts = ["HelveticaNeue-CondensedBlack", "Impact", "Helvetica-Bold"]
+    private struct Cut { let font: CTFont, up: Double, down: Double }
+    private static var cuts: [String: Cut] = [:]
+    private static let cutsLock = NSLock()
+    /// A font at size 100 and its height over and under the baseline, looked up once.
+    private static func cut(_ name: String?) -> Cut {
+        cutsLock.lock(); defer { cutsLock.unlock() }
+        if let c = cuts[name ?? ""] { return c }
+        func exact(_ n: String) -> CTFont? { let f = CTFontCreateWithName(n as CFString, 100, nil); return (CTFontCopyPostScriptName(f) as String) == n ? f : nil }
+        let c: Cut
+        if let name, let f = exact(name) {
+            // Fonts claim very different amounts of air. The box follows the letters themselves, the same for any words.
+            let r = CTLineGetBoundsWithOptions(CTLineCreateWithAttributedString(NSAttributedString(string: "HXbdfgjpqy", attributes: [.font: f])), .useGlyphPathBounds)
+            c = r.isNull || r.height < 5 ? Cut(font: f, up: CTFontGetAscent(f) / 100, down: CTFontGetDescent(f) / 100) : Cut(font: f, up: r.maxY / 100 + 0.03, down: max(0, -r.minY / 100) + 0.03)
+        } else {        // none chosen, or it isn't on this Mac
+            let f = sloganFonts.lazy.compactMap(exact).first ?? CTFontCreateWithName("Helvetica-Bold" as CFString, 100, nil)
+            c = Cut(font: f, up: CTFontGetAscent(f) / 100, down: CTFontGetDescent(f) / 100)
+        }
+        cuts[name ?? ""] = c
+        return c
+    }
+    static func sloganFont(_ size: Double, _ name: String? = nil) -> CTFont { CTFontCreateCopyWithAttributes(cut(name).font, size, nil, nil) }
+    static func sloganFontName(_ name: String? = nil) -> String { CTFontCopyPostScriptName(cut(name).font) as String }
+
+    /// How big a line of words is at font size 1: its width, and its height over and under the baseline.
+    static func extent(_ t: String, _ name: String? = nil) -> (width: Double, up: Double, down: Double) {
+        let c = cut(name)
+        return (CTLineGetTypographicBounds(line(t, size: 100, name), nil, nil, nil) / 100, c.up, c.down)
+    }
+    /// The font size of a slogan, from the height of its box. Millimetres.
+    static func fontSize(_ l: Layer) -> Double { let e = extent(l.text ?? "", l.font); return l.frame.height / (e.up + e.down) }
+
+    static func sloganColor(_ comp: Composition) -> CGColor {
+        comp.background.luminance > 0.5 ? CGColor(red: 0.07, green: 0.07, blue: 0.08, alpha: 1) : CGColor(red: 1, green: 1, blue: 1, alpha: 1)
+    }
+
+    static func line(_ t: String, size: Double, _ name: String? = nil, color: CGColor? = nil) -> CTLine {
+        var attrs: [NSAttributedString.Key: Any] = [.font: sloganFont(size, name)]
+        if let color { attrs[NSAttributedString.Key(kCTForegroundColorAttributeName as String)] = color }
+        return CTLineCreateWithAttributedString(NSAttributedString(string: t, attributes: attrs))
+    }
+
+    private static func drawText(_ t: String, _ l: Layer, _ comp: Composition, in ctx: CGContext, opacity: Bool) {
+        let f = l.frame, size = fontSize(l), up = extent(t, l.font).up * size
+        ctx.saveGState()
+        ctx.translateBy(x: f.midX, y: f.midY)
+        ctx.rotate(by: l.rotation * .pi / 180)
+        ctx.scaleBy(x: l.flipH ? -1 : 1, y: l.flipV ? -1 : 1)
+        ctx.setAlpha(opacity ? l.opacity : 1)
+        ctx.translateBy(x: -f.width / 2, y: -f.height / 2 + up)
+        ctx.scaleBy(x: 1, y: -1)   // text draws bottom-up
+        ctx.textPosition = .zero
+        CTLineDraw(line(t, size: size, l.font, color: sloganColor(comp)), ctx)
+        ctx.restoreGState()
     }
 
     static func bitmap(_ comp: Composition, dpi: Double) -> CGImage? {
@@ -370,7 +513,14 @@ enum CompositionRenderer {
         var defs: [String] = [], body: [String] = []
         var images: [String: String] = [:]
         body.append("<rect width=\"\(n(s.width))\" height=\"\(n(s.height))\" fill=\"\(comp.background.hex)\"/>")
+        func esc(_ t: String) -> String { t.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;") }
         for l in comp.layers {
+            if let t = l.text, let c = sloganColor(comp).components {
+                let f = l.frame, size = fontSize(l), hex = RGBA(r: c[0], g: c.count > 2 ? c[1] : c[0], b: c.count > 2 ? c[2] : c[0]).hex
+                body.append("<text transform=\"translate(\(n(f.midX)) \(n(f.midY))) rotate(\(n(l.rotation))) scale(\(l.flipH ? -1 : 1) \(l.flipV ? -1 : 1))\" y=\"\(n(-f.height / 2 + extent(t, l.font).up * size))\" "
+                            + "text-anchor=\"middle\" opacity=\"\(n(l.opacity))\" font-family=\"\(sloganFontName(l.font)), \(CTFontCopyFamilyName(sloganFont(12, l.font)) as String), Impact, sans-serif\" font-size=\"\(n(size))\" fill=\"\(hex)\">\(esc(t))</text>")
+                continue
+            }
             guard let img = CompositionImages.shared.image(l, in: comp) else { continue }
             let f = l.frame
             let outer = "translate(\(n(f.midX)) \(n(f.midY))) rotate(\(n(l.rotation))) scale(\(l.flipH ? -1 : 1) \(l.flipV ? -1 : 1))"
@@ -394,7 +544,7 @@ enum CompositionRenderer {
                 body.append("<use href=\"#\(id)\" transform=\"\(outer) \(inner)\" opacity=\"\(n(l.opacity))\"/>")
             }
         }
-        let title = comp.name.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+        let title = esc(comp.name)
         return """
         <svg xmlns="http://www.w3.org/2000/svg" width="\(n(s.width))mm" height="\(n(s.height))mm" viewBox="0 0 \(n(s.width)) \(n(s.height))">
         <title>\(title)</title>
@@ -443,7 +593,7 @@ final class ProjectStore: ObservableObject {
     let directory = AssetStore.baseDirectory.appendingPathComponent("Projects", isDirectory: true)
 
     nonisolated static func decode(_ d: Data) -> Composition? {
-        if let c = try? JSONDecoder().decode(Composition.self, from: d) { return c }
+        if let c = try? JSONDecoder().decode(Composition.self, from: d) { return c.upgraded }
         return (try? JSONDecoder().decode(LegacyComposition.self, from: d))?.upgraded()
     }
 
@@ -492,14 +642,14 @@ final class ProjectStore: ObservableObject {
 final class Studio: ObservableObject {
     @Published private(set) var comp: Composition
     @Published var selection: Set<UUID> = []
+    /// The slogan that was double-clicked on the page: its words are ready to be typed over.
+    @Published var writing: UUID?
     @Published var inspecting: InspectTarget = .page
     /// Page zoom in points per millimetre; nil = fit the window.
     @Published var zoom: Double?
     var fitScale = 2.0
     /// Which half of the window has the keyboard (menu shortcuts like ⌘+ follow it).
     @Published var focusArea: FocusArea = .library
-    @Published var showLibrary = true
-    @Published var showInspector = true
     @Published var showExport = false
     @Published var infoRequest = 0
     weak var undoManager: UndoManager?
@@ -561,10 +711,6 @@ final class Studio: ObservableObject {
         let ids = selection
         edit(name) { c in for i in c.layers.indices where ids.contains(c.layers[i].id) { f(&c.layers[i]) } }
     }
-    func liveSelected(_ f: (inout Layer) -> Void) {
-        let ids = selection
-        live { c in for i in c.layers.indices where ids.contains(c.layers[i].id) { f(&c.layers[i]) } }
-    }
 
     // Persistence
     private func scheduleSave() {
@@ -587,7 +733,7 @@ final class Studio: ObservableObject {
 
     func open(_ c: Composition) {
         if !comp.isEmpty || projects.projects.contains(where: { $0.id == comp.id }) { saveNow() }
-        comp = c; selection = []
+        comp = c; selection = []; liveStart = nil
         undoManager?.removeAllActions(withTarget: self)
         UserDefaults.standard.set(c.id.uuidString, forKey: "currentComposition")
     }
@@ -596,7 +742,7 @@ final class Studio: ObservableObject {
         var c = Composition()
         c.paper = comp.paper; c.landscape = comp.landscape; c.background = comp.background
         c.margin = comp.margin; c.gap = comp.gap
-        c.name = "Moodboard \(projects.projects.count + 1)"
+        c.name = "Page \(projects.projects.count + 1)"
         open(c)
         saveNow()
     }
@@ -604,9 +750,10 @@ final class Studio: ObservableObject {
     // Placing pictures
 
     /// Adds a picture: into a grid cell (fitted), at a point, or into the first empty cell.
-    func place(_ ref: AssetRef, png: Data, cell: GridRect? = nil, at point: CGPoint? = nil) {
+    func place(_ ref: AssetRef, png: Data, cell: GridRect? = nil, at point: CGPoint? = nil, knockout: Bool = true) {
         guard let src = CGImageSourceCreateWithData(png as CFData, nil), let raw = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return }
         var layer = Layer(asset: ref, frame: .zero)
+        layer.knockout = knockout
         var probe = comp
         probe.assets[ref.key] = png
         let processed = CompositionImages.shared.image(layer, in: probe) ?? raw
@@ -626,11 +773,56 @@ final class Studio: ObservableObject {
         selection = [layer.id]
     }
 
+    /// Puts words on the page: along the bottom, above the ones already there, or at a point. As many as you like.
+    func addSlogan(_ text: String, at point: CGPoint? = nil) {
+        let t = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !t.isEmpty else { return }
+        let l = Layer.slogan(t, frame: comp.sloganRect(t, at: point))
+        edit("Add Slogan") { $0.layers.append(l) }
+        selection = [l.id]; inspecting = .layer
+    }
+
+    /// New words in the same size and place; only a line that outgrows the page gets smaller.
+    func rewrite(_ id: UUID, _ text: String, from start: Layer? = nil) {
+        guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        live { c in
+            guard let i = c.index(id), c.layers[i].isText else { return }
+            // Measured from how it was before the typing began, so taking letters out brings the size back.
+            let was = start ?? c.layers[i], f = was.frame, e = CompositionRenderer.extent(text, was.font)
+            let size = min(CompositionRenderer.fontSize(was), max(f.width, c.size.width - 2 * c.margin) / max(0.01, e.width))
+            let w = e.width * size, h = (e.up + e.down) * size
+            c.layers[i].text = text; c.layers[i].asset.name = text
+            c.layers[i].frame = CGRect(x: f.midX - w / 2, y: f.midY - h / 2, width: w, height: h)
+        }
+    }
+
+    /// Another font for a slogan. It stays where it is and as wide as it was; only a very narrow font has to stay smaller.
+    /// Walking through a hundred fonts measures from the first one every time, so nothing creeps, and is one step to undo.
+    func setFont(_ ps: String, of id: UUID) {
+        guard let l = comp.layers.first(where: { $0.id == id }), l.isText, let t = l.text, l.font != ps else { return }
+        if trying?.now != l { trying = (l, l) }
+        let was = trying!.from.frame, e = CompositionRenderer.extent(t, ps)
+        let em = min(was.width / max(0.01, e.width), max(was.height * 1.6, comp.size.height * 0.2) / (e.up + e.down))
+        let w = e.width * em, h = (e.up + e.down) * em
+        live { c in
+            guard let i = c.index(id) else { return }
+            c.layers[i].font = ps
+            c.layers[i].frame = CGRect(x: was.midX - w / 2, y: was.midY - h / 2, width: w, height: h)
+        }
+        trying?.now = comp.layers.first { $0.id == id }!
+        settle?.cancel()
+        let page = comp.id, s = DispatchWorkItem { [weak self] in if self?.comp.id == page { self?.endLive("Change Font") } }
+        settle = s
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: s)
+    }
+    private var trying: (from: Layer, now: Layer)?
+    private var settle: DispatchWorkItem?
+
     func firstEmptyCell() -> GridRect? {
         for r in 0..<3 {
             for c in 0..<3 {
                 let rect = comp.cellRect(.cell(c, r))
-                if !comp.layers.contains(where: { rect.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }) { return .cell(c, r) }
+                if !comp.layers.contains(where: { !$0.isText && rect.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }) { return .cell(c, r) }
             }
         }
         return nil
@@ -730,6 +922,7 @@ final class Studio: ObservableObject {
         let pb = NSPasteboard.general
         pb.clearContents()
         if let first = layers.first, let img = CompositionImages.shared.nsImage(first, in: comp) { pb.writeObjects([img]) }
+        else if let t = layers.first?.text { pb.setString(t, forType: .string) }
         Self.copied = (layers, comp.assets.filter { k, _ in layers.contains { $0.asset.key == k } }, pb.changeCount)
     }
 
@@ -759,7 +952,7 @@ final class Studio: ObservableObject {
     /// Puts the pictures into a layout's regions, in reading order.
     func arrange(_ preset: LayoutPreset) {
         edit("Arrange: \(preset.rawValue)") { c in
-            let order = c.layers.indices.filter { !c.layers[$0].locked }
+            let order = c.layers.indices.filter { !c.layers[$0].locked && !c.layers[$0].isText }
                 .sorted { (c.layers[$0].frame.midY.rounded() / 30, c.layers[$0].frame.midX) < (c.layers[$1].frame.midY.rounded() / 30, c.layers[$1].frame.midX) }
             for (region, i) in zip(preset.regions, order) {
                 c.layers[i].rotation = 0
@@ -779,16 +972,7 @@ final class Studio: ObservableObject {
     func rename(_ name: String) { edit("Rename") { $0.name = name } }
 
     func setPaper(_ id: String, landscape: Bool) {
-        let old = comp.size
-        edit("Paper Size") { c in
-            c.paper = id; c.landscape = landscape
-            let s = c.size, sx = s.width / old.width, sy = s.height / old.height, k = min(sx, sy)
-            // Keep the arrangement: move pictures proportionally, scale them evenly.
-            for i in c.layers.indices {
-                let f = c.layers[i].frame
-                let w = f.width * k, h = f.height * k
-                c.layers[i].frame = CGRect(x: f.midX * sx - w / 2, y: f.midY * sy - h / 2, width: w, height: h)
-            }
-        }
+        guard id != comp.paper || landscape != comp.landscape else { return }
+        edit("Paper Size") { $0.change(paper: id, landscape: landscape) }
     }
 }

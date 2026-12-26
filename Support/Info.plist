@@ -2,10 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>ClipDisc</string>
-    <key>CFBundleDisplayName</key><string>ClipDisc</string>
+    <key>CFBundleName</key><string>HOLE ERTH</string>
+    <key>CFBundleDisplayName</key><string>HOLE ERTH</string>
     <key>CFBundleIdentifier</key><string>local.clipdisc.browser</string>
-    <key>CFBundleExecutable</key><string>ClipDisc</string>
+    <key>CFBundleExecutable</key><string>HoleErth</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>3.0</string>
@@ -14,6 +14,7 @@
     <key>LSApplicationCategoryType</key><string>public.app-category.graphics-design</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSAppleEventsUsageDescription</key><string>HOLE ERTH sends your page and pictures to Pixelmator Pro as layers, with the slogan as editable text.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
@@ -29,7 +30,7 @@
             <key>LSItemContentTypes</key><array><string>public.iso-image</string><string>public.disk-image</string></array>
         </dict>
         <dict>
-            <key>CFBundleTypeName</key><string>ClipDisc Composition</string>
+            <key>CFBundleTypeName</key><string>HOLE ERTH Page</string>
             <key>CFBundleTypeRole</key><string>Editor</string>
             <key>LSHandlerRank</key><string>Owner</string>
             <key>LSItemContentTypes</key><array><string>local.clipdisc.composition</string></array>
@@ -39,13 +40,13 @@
     <array>
         <dict>
             <key>UTTypeIdentifier</key><string>local.clipdisc.composition</string>
-            <key>UTTypeDescription</key><string>ClipDisc Composition</string>
+            <key>UTTypeDescription</key><string>HOLE ERTH Page</string>
             <key>UTTypeConformsTo</key><array><string>public.json</string></array>
             <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>clipcomp</string></array></dict>
         </dict>
         <dict>
             <key>UTTypeIdentifier</key><string>local.clipdisc.asset</string>
-            <key>UTTypeDescription</key><string>ClipDisc Picture Reference</string>
+            <key>UTTypeDescription</key><string>HOLE ERTH Picture Reference</string>
             <key>UTTypeConformsTo</key><array><string>public.data</string></array>
         </dict>
     </array>

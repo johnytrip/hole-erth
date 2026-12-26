@@ -39,27 +39,60 @@ final class ThumbnailCache: @unchecked Sendable {
         if let png = Imaging.pngData(Imaging.thumbnail(cg, maxSide: 320, trim: trim)) { try? png.write(to: u) }
     }
 
+    /// Downloads wait here, not in the decoding queue, so a slow server never holds up pictures already on the Mac.
+    private let network: OperationQueue = {
+        let q = OperationQueue(); q.maxConcurrentOperationCount = 4; q.qualityOfService = .userInitiated; return q
+    }()
+
     func thumbnail(for item: ClipItem, trim: Bool) async -> NSImage? {
         if let c = cached(item.id) { return c }
-        return await withCheckedContinuation { cont in
-            queue.addOperation {
-                var img: NSImage?
-                autoreleasepool {
-                    let file = self.fileURL(item.id, trim: trim)
-                    if let file, let d = try? Data(contentsOf: file), let i = NSImage(data: d),
-                       let rep = i.representations.first {
-                        i.size = NSSize(width: rep.pixelsWide, height: rep.pixelsHigh)
-                        img = i
-                    } else if let data = try? item.loadData(), let cg = item.decode(data) {
-                        let t = Imaging.thumbnail(cg, maxSide: 320, trim: trim)
-                        img = NSImage(cgImage: t, size: NSSize(width: t.width, height: t.height))
-                        if let file, let png = Imaging.pngData(t) { try? png.write(to: file) }
-                    }
-                }
-                if let img { self.cache.setObject(img, forKey: item.id as NSString) }
-                cont.resume(returning: img)
-            }
+        if let p = item.page {          // scanned pages have their own small copies; the disc's folder isn't used
+            var img: NSImage?
+            guard await run(on: network, { if let cg = p.small() { img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height)) } }) else { return nil }
+            if let img { cache.setObject(img, forKey: item.id as NSString) }
+            return img
         }
+        let hasFile = fileURL(item.id, trim: trim).map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        if !hasFile, case .remote(let f) = item.source, !ArchiveOrg.isCached(f) {
+            // Scrolled past before its turn came? Then it is skipped, so the pictures in view come first.
+            guard await run(on: network, { _ = try? ArchiveOrg.data(f) }) else { return nil }
+        }
+        var img: NSImage?
+        guard await run(on: queue, {
+            autoreleasepool {
+                let file = self.fileURL(item.id, trim: trim)
+                if let file, let d = try? Data(contentsOf: file), let i = NSImage(data: d), let rep = i.representations.first {
+                    i.size = NSSize(width: rep.pixelsWide, height: rep.pixelsHigh)
+                    img = i
+                } else if let data = try? item.loadData(), let cg = item.decode(data) {
+                    let t = Imaging.thumbnail(cg, maxSide: 320, trim: trim)
+                    img = NSImage(cgImage: t, size: NSSize(width: t.width, height: t.height))
+                    if let file, let png = Imaging.pngData(t) { try? png.write(to: file) }
+                }
+            }
+        }) else { return nil }
+        if let img { cache.setObject(img, forKey: item.id as NSString) }
+        return img
+    }
+
+    /// Runs `work` on `q` unless the calling task is cancelled before it starts; newest requests go first.
+    private func run(on q: OperationQueue, _ work: @escaping () -> Void) async -> Bool {
+        final class Flag: @unchecked Sendable { var cancelled = false }
+        let flag = Flag()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+                let op = BlockOperation {
+                    if flag.cancelled { c.resume(returning: false); return }
+                    work(); c.resume(returning: true)
+                }
+                op.queuePriority = .high
+                // Older waiting requests drop a step, so whatever just scrolled into view is fetched first.
+                for o in q.operations where !o.isExecuting && o.queuePriority.rawValue > Operation.QueuePriority.veryLow.rawValue {
+                    o.queuePriority = Operation.QueuePriority(rawValue: o.queuePriority.rawValue - 4) ?? .veryLow
+                }
+                q.addOperation(op)
+            }
+        } onCancel: { flag.cancelled = true }
     }
 }
 
@@ -166,6 +199,60 @@ enum Imaging {
             if x > 0 { stack.append(i - 1) }; if x < w - 1 { stack.append(i + 1) }
             if y > 0 { stack.append(i - w) }; if y < h - 1 { stack.append(i + w) }
         }
+        // Soft edge: where the fill stopped, pixels mixed with the background (anti-aliasing,
+        // JPEG haze) become partly see-through, with the background taken out of their colour,
+        // so no light rim is left around the drawing.
+        // Full-colour pictures (scans, JPEGs) get a two-pixel rim judged against the colour just
+        // inside; pictures of 256 colours or fewer (pixel art) only lose pixels very close to the
+        // background, so their flat fills stay solid.
+        let orig = Array(p)
+        func dist(_ i: Int) -> Int { abs(Int(orig[i * 4]) - bg.0) + abs(Int(orig[i * 4 + 1]) - bg.1) + abs(Int(orig[i * 4 + 2]) - bg.2) }
+        var palette = Set<UInt32>()
+        for i in stride(from: 0, to: w * h, by: max(1, w * h / 200_000)) where palette.count <= 256 {
+            palette.insert(UInt32(orig[i * 4]) << 16 | UInt32(orig[i * 4 + 1]) << 8 | UInt32(orig[i * 4 + 2]))
+        }
+        let fullColour = palette.count > 256
+        func cleared(_ i: Int) -> Bool { p[i * 4 + 3] == 0 && seen[i] }
+        var rim: [Int] = []
+        var inRim = [Bool](repeating: false, count: w * h)
+        for i in 0..<(w * h) where seen[i] && p[i * 4 + 3] == 255 { rim.append(i); inRim[i] = true }
+        if fullColour {
+            for i in rim {
+                let x = i % w, y = i / w
+                for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                    let nx = x + dx, ny = y + dy
+                    guard nx >= 0, ny >= 0, nx < w, ny < h else { continue }
+                    let j = ny * w + nx
+                    if !inRim[j] && !cleared(j) { inRim[j] = true; rim.append(j) }
+                }
+            }
+        }
+        var alpha: [(Int, Double)] = []
+        for i in rim {
+            let d = dist(i)
+            var a: Double
+            if fullColour {
+                // Compare with the strongest colour within two pixels: that's what the edge was mixed from.
+                let x = i % w, y = i / w
+                var ref = d
+                for ny in max(0, y - 2)...min(h - 1, y + 2) { for nx in max(0, x - 2)...min(w - 1, x + 2) {
+                    let j = ny * w + nx
+                    if !cleared(j) { ref = max(ref, dist(j)) }
+                } }
+                a = ref > 0 ? Double(d) / Double(ref) : 1
+            } else {
+                let soft = tolerance * 3
+                a = d < soft ? Double(d) / Double(soft) : 1
+            }
+            if a < 0.95 { alpha.append((i, a)) }
+        }
+        for (i, a) in alpha {
+            for k in 0..<3 {
+                let c = Double(orig[i * 4 + k]), b = Double(k == 0 ? bg.0 : k == 1 ? bg.1 : bg.2)
+                p[i * 4 + k] = UInt8(min(a * 255, max(0, c - b * (1 - a))))
+            }
+            p[i * 4 + 3] = UInt8(a * 255)
+        }
         return ctx.makeImage() ?? img
     }
 
@@ -200,10 +287,11 @@ enum Imaging {
 }
 
 enum Exporter {
-    static func write(_ item: ClipItem, to url: URL, asPNG: Bool) throws {
+    static func write(_ item: ClipItem, to url: URL, asPNG: Bool, prep: Bool = true) throws {
         let data = try item.loadData()
         if asPNG {
-            guard let cg = item.decode(data), let png = Imaging.pngData(cg) else {
+            let o = prep ? Prep.Options.current(for: item) : Prep.Options(cutout: false, size: .x1)   // PNGs leave the app prepped
+            guard let cg = item.decode(data), let png = Prep.png(Prep.process(cg, o), o) else {
                 throw ZipError.extractFailed(item.name)
             }
             try png.write(to: url)
@@ -214,25 +302,23 @@ enum Exporter {
 
     /// Writes a PNG to a temp folder, for drag-and-drop and sharing.
     static func temporaryPNG(_ item: ClipItem) -> URL? {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ClipDisc", isDirectory: true)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("HoleErth", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent(item.baseName + ".png")
+        let url = dir.appendingPathComponent(Prep.name(item, .current(for: item)))
         do { try write(item, to: url, asPNG: true); return url } catch { return nil }
     }
 
     static func copyToPasteboard(_ item: ClipItem) {
         guard let data = try? item.loadData(), let cg = item.decode(data) else { return }
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.writeObjects([NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))])
+        Prep.copy(cg, .current(for: item))
     }
 
     @MainActor static func saveSingle(_ item: ClipItem, original: Bool) {
         let panel = NSSavePanel()
         let png = !original || item.format.needsConversion
-        panel.nameFieldStringValue = png ? item.baseName + ".png" : item.name
+        panel.nameFieldStringValue = png ? Prep.name(item, original ? Prep.Options(cutout: false, size: .x1) : .current(for: item)) : item.name
         if png { panel.allowedContentTypes = [.png] }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        try? write(item, to: url, asPNG: png)
+        try? write(item, to: url, asPNG: png, prep: !original)
     }
 }

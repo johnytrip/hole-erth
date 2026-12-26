@@ -17,10 +17,14 @@ enum VisualAnalyzer {
         a.detail = m.edge; a.symmetry = m.symmetry
         a.palette = m.palette.map(\.hex); a.paletteHSB = m.palette.map { [$0.h, $0.s, $0.b] }
         a.pixelHash = Insecure.SHA1.hash(data: Data(px) + Data("\(w)x\(h)".utf8)).prefix(10).map { String(format: "%02x", $0) }.joined()
-        a.dHash = dHash(image, crop: m.contentRect)
+        // The measures ran on a copy at most 1200 px wide; scale the content box back to the original's pixels.
+        let k = Double(image.width) / Double(max(1, w))
+        let content = CGRect(x: m.contentRect.minX * k, y: m.contentRect.minY * k, width: m.contentRect.width * k, height: m.contentRect.height * k)
+            .integral.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        a.dHash = dHash(image, crop: content)
 
         var feature: [Float]?
-        if let vimg = visionImage(image, crop: m.contentRect) {
+        if let vimg = visionImage(image, crop: content) {
             let handler = VNImageRequestHandler(cgImage: vimg, options: [:])
             let classify = VNClassifyImageRequest()
             let print = VNGenerateImageFeaturePrintRequest()
