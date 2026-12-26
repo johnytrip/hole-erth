@@ -830,10 +830,18 @@ extension Library {
         }
     }
 
+    /// Symbolic links anywhere in a folder. The enumerator lists them but doesn't go through them.
+    nonisolated private static func links(in folder: URL) -> [URL] {
+        (FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isSymbolicLinkKey])?.compactMap { $0 as? URL } ?? [])
+            .filter { (try? $0.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true }
+    }
     /// Unpacks what was downloaded and returns the disc images in it.
     nonisolated static func unpack(_ files: [URL], in folder: URL) throws -> [URL] {
         let fm = FileManager.default, packs = files.filter { ["7z", "rar"].contains($0.pathExtension.lowercased()) || ($0.pathExtension.lowercased() == "zip" && files.count == 1) }
+        // A link left by one archive could lead the next one out of the folder: ditto follows links it finds. So none may be there, and none stays.
+        if !packs.isEmpty, !links(in: folder).isEmpty { throw ArchiveError("“\(folder.lastPathComponent)” in Downloads has links in it. Move that folder away and try again.") }
         for p in packs {
+            defer { for l in links(in: folder) { try? fm.removeItem(at: l) } }
             if p.pathExtension.lowercased() == "zip" { try ArchiveOrg.unzip(p, into: folder) } else { try ArchiveOrg.untar(p, into: folder) }
             try? fm.trashItem(at: p, resultingItemURL: nil)
         }
@@ -892,7 +900,9 @@ extension Library {
         alert.addButton(withTitle: "Download")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let safe = disc.title.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        // The title comes from whoever uploaded the disc: one made of dots must not lead out of Downloads.
+        let clean = String(disc.title.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-").drop { $0 == "." })
+        let safe = clean.isEmpty ? disc.identifier : clean
         let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0].appendingPathComponent(safe, isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let files = disc.wholes
@@ -901,7 +911,9 @@ extension Library {
             do {
                 var local: [URL] = []
                 for (n, f) in files.enumerated() {
-                    let name = f.url.lastPathComponent.removingPercentEncoding ?? f.url.lastPathComponent
+                    // Only the part after the last slash: an encoded one (%2F) is decoded here and must not lead out of the folder.
+                    let name = f.url.lastPathComponent.components(separatedBy: "/").last ?? ""
+                    if ["", ".", ".."].contains(name) { continue }
                     let dest = folder.appendingPathComponent(name)
                     local.append(dest)
                     remoteNote = "Downloading \(files.count > 1 ? "\(n + 1) of \(files.count)" : name)…"
@@ -934,12 +946,6 @@ enum Explore: String, CaseIterable, Identifiable {
         switch self {
         case .looksLike: "Looks Like"
         case .oppositeOf: "Opposite Of"
-        }
-    }
-    var icon: String {
-        switch self {
-        case .looksLike: "eye"
-        case .oppositeOf: "arrow.left.and.right"
         }
     }
     var help: String {

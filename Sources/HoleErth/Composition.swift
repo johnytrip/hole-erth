@@ -243,16 +243,6 @@ func fitted(_ image: CGSize, in r: CGRect, inset: Double = 0.94) -> CGRect {
 enum LayoutPreset: String, CaseIterable, Identifiable {
     case grid = "3 × 3 Grid", hero = "Hero + 5", bigTop = "Big Top + 3", columns = "3 Columns", rows = "3 Rows", single = "One Big"
     var id: String { rawValue }
-    var icon: String {
-        switch self {
-        case .grid: return "square.grid.3x3"
-        case .hero: return "square.grid.3x1.below.line.grid.1x2"
-        case .bigTop: return "rectangle.split.1x2"
-        case .columns: return "rectangle.split.3x1"
-        case .rows: return "rectangle.split.1x2"
-        case .single: return "square"
-        }
-    }
     var regions: [GridRect] {
         switch self {
         case .grid: return (0..<3).flatMap { r in (0..<3).map { GridRect.cell($0, r) } }
