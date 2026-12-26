@@ -64,6 +64,19 @@ extension SelfTest {
             let out = (try? Library.unpack([pack], in: dir)) ?? []
             check(out.map(\.lastPathComponent) == ["cd.iso"] && same(out[0]) == all, "a disc packed as \(ext) is unpacked: \(out.map(\.lastPathComponent))")
         }
+        // Two ZIPs for one folder: a link in the first must not lead the second out of it
+        let trap = discs.appendingPathComponent("trap", isDirectory: true), target = trap.appendingPathComponent("target", isDirectory: true), beside = trap.appendingPathComponent("beside", isDirectory: true)
+        let one = trap.appendingPathComponent("one", isDirectory: true), two = trap.appendingPathComponent("two", isDirectory: true)
+        try? FileManager.default.removeItem(at: trap)
+        for d in [target, beside, one, two.appendingPathComponent("out")] { try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
+        try? FileManager.default.createSymbolicLink(atPath: one.appendingPathComponent("out").path, withDestinationPath: "../beside")
+        try? Data("x".utf8).write(to: two.appendingPathComponent("out/escape.txt"))
+        for (n, from) in [("1.zip", one), ("2.zip", two)] {
+            let pack = target.appendingPathComponent(n), p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+            p.arguments = ["-c", "--format", "zip", "-f", pack.path, "-C", from.path, "out"]; try? p.run(); p.waitUntilExit()
+            _ = try? Library.unpack([pack], in: target)
+        }
+        check(FileManager.default.fileExists(atPath: target.appendingPathComponent("out/escape.txt").path) && !FileManager.default.fileExists(atPath: beside.appendingPathComponent("escape.txt").path), "a link in one ZIP doesn't lead the next one out of the folder")
         for (name, kind) in [("mac", ["-fs", "HFS+", "-layout", "SPUD"]), ("floppy", ["-fs", "MS-DOS FAT12", "-layout", "NONE"])] {
             let out = discs.appendingPathComponent(name + ".dmg"); try? FileManager.default.removeItem(at: out)
             let ok = run(["create", "-size", name == "mac" ? "4m" : "1440k", "-format", "UDTO", "-srcfolder", src.path, "-volname", "X", "-ov"] + kind + [out.path]), at = [out, discs.appendingPathComponent(name + ".dmg.cdr")].first { FileManager.default.fileExists(atPath: $0.path) }
