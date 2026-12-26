@@ -1,6 +1,5 @@
 # Build output
 .build/
-ClipDisc.app/
 HOLE ERTH.app/
 .swiftpm/
 *.xcodeproj/

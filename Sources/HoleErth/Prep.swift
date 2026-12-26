@@ -122,7 +122,7 @@ enum Prep {
     /// Writes a prepped PNG to the temporary folder, for dragging into other apps.
     static func temporaryFile(_ img: CGImage, item: ClipItem, frame: Int? = nil, _ options: Options? = nil) -> URL? {
         let o = options ?? .current(for: item)
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ClipDisc", isDirectory: true)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("HoleErth", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent(name(item, frame: frame, o))
         guard let data = png(process(img, o), o), (try? data.write(to: url)) != nil else { return nil }

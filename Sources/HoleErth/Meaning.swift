@@ -127,7 +127,7 @@ final class MeaningModel: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         if let cached { return cached }
         guard !failed, MeaningSetup.isInstalled else { return nil }
-        do { cached = try MeaningModel() } catch { failed = true; NSLog("ClipDisc: meaning model didn't load: \(error)") }
+        do { cached = try MeaningModel() } catch { failed = true; NSLog("HOLE ERTH: meaning model didn't load: \(error)") }
         return cached
     }
     static var isAvailable: Bool { MeaningSetup.isInstalled }

@@ -341,7 +341,6 @@ final class Library: ObservableObject {
         }
     }
 
-    func reshuffle() { sortOrder = .shuffle; shuffleSeed = UInt64.random(in: 1...UInt64.max); refilter() }
 
     // MARK: Recommendations
 

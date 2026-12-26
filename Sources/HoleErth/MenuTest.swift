@@ -1,10 +1,10 @@
 import SwiftUI
 import AppKit
 
-/// `CLIPDISC_HOME=<scratch> ClipDisc --menu-test <disc>`: the real app, with its window off screen, chooses from the Picture menu.
+/// `HOLEERTH_HOME=<scratch> HoleErth --menu-test <disc>`: the real app, with its window off screen, chooses from the Picture menu.
 @MainActor
 enum MenuTest {
-    static var asked: Bool { CommandLine.arguments.contains("--menu-test") && ProcessInfo.processInfo.environment["CLIPDISC_HOME"] != nil }
+    static var asked: Bool { CommandLine.arguments.contains("--menu-test") && ProcessInfo.processInfo.environment["HOLEERTH_HOME"] != nil }
 
     static func run(_ lib: Library, _ studio: Studio, _ desk: Desk) {
         NSApp.setActivationPolicy(.accessory)

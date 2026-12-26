@@ -4,7 +4,7 @@ import ImageIO
 import AppKit
 import SwiftUI
 
-/// `ClipDisc --selftest <disc> <outdir>`: scans a disc, prints stats, renders samples. Used for development.
+/// `HoleErth --selftest <disc> <outdir>`: scans a disc, prints stats, renders samples. Used for development.
 enum SelfTest {
     static func runIfRequested() {
         let a = CommandLine.arguments
@@ -228,7 +228,7 @@ enum SelfTest {
         projects.delete(studio.comp.id)
     }
 
-    /// `ClipDisc --remote <archive.org link> [n]`: lists a remote disc, fetches n pictures and opens a few ZIPs.
+    /// `HoleErth --remote <archive.org link> [n]`: lists a remote disc, fetches n pictures and opens a few ZIPs.
     static func remoteTest(_ link: String, fetch: Int) {
         guard let id = ArchiveOrg.identifier(from: link) else { print("not an archive.org link"); return }
         let t0 = Date()

@@ -6,7 +6,7 @@ swift build -c release
 APP="HOLE ERTH.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp .build/release/ClipDisc "$APP/Contents/MacOS/"
+cp .build/release/HoleErth "$APP/Contents/MacOS/"
 cp Support/Info.plist "$APP/Contents/"
 cp Support/AppIcon.icns "$APP/Contents/Resources/"
 codesign --force --sign - "$APP" >/dev/null 2>&1 || true

@@ -77,10 +77,12 @@ final class AssetStore: @unchecked Sendable {
     private(set) var meanings: [String: [Float]] = [:]
     private let lock = NSLock()
 
-    /// Tests point this at a scratch folder so they never touch the user's own ClipDisc data.
+    /// Tests point this at a scratch folder so they never touch the user's own HOLE ERTH data.
     nonisolated(unsafe) static var overrideBase: URL?
+    /// The folders in Application Support and Caches are still called ClipDisc, the app's first name, and so is the bundle
+    /// identifier. Renaming them would leave everything you kept behind.
     static var realBaseDirectory: URL {
-        ProcessInfo.processInfo.environment["CLIPDISC_HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) }      // tests keep away from your own things
+        ProcessInfo.processInfo.environment["HOLEERTH_HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) }      // tests keep away from your own things
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("ClipDisc", isDirectory: true)
     }
     static var baseDirectory: URL {

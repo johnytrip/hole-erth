@@ -302,7 +302,7 @@ enum Exporter {
 
     /// Writes a PNG to a temp folder, for drag-and-drop and sharing.
     static func temporaryPNG(_ item: ClipItem) -> URL? {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ClipDisc", isDirectory: true)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("HoleErth", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent(Prep.name(item, .current(for: item)))
         do { try write(item, to: url, asPNG: true); return url } catch { return nil }

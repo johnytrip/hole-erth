@@ -8,7 +8,7 @@ struct ArchiveHit: Identifiable, Hashable, Sendable {
     let size: Int64?
     let downloads: Int?
     let summary: String?
-    /// Has an ISO or ZIP that ClipDisc can look inside without downloading it all.
+    /// Has an ISO or ZIP that HOLE ERTH can look inside without downloading it all.
     let browsable: Bool
 
     var pageURL: URL { URL(string: "https://archive.org/details/\(id)")! }

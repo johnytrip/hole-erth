@@ -11,7 +11,7 @@ struct RemoteFile: Hashable, Codable, Sendable {
     init(url: URL, size: Int, date: String?) { self.url = url; self.size = size; self.date = date }
 }
 
-/// What ClipDisc knows about an archive.org item (a CD-ROM), cached so it reopens instantly.
+/// What HOLE ERTH knows about an archive.org item (a CD-ROM), cached so it reopens instantly.
 struct RemoteDisc: Codable, Sendable {
     struct Entry: Codable, Hashable, Sendable {
         let container: String?      // disc image or archive it is inside; nil = loose file in the item
@@ -37,7 +37,7 @@ struct RemoteDisc: Codable, Sendable {
     var inside: Int { entries.reduce(0) { $0 + ($1.container == nil ? 0 : 1) } }
     /// Only its cover can be seen from here.
     var sealed: Bool { inside == 0 && !(packs ?? []).isEmpty }
-    /// Lists read before ClipDisc knew more kinds of discs are still good, unless hardly anything was found.
+    /// Lists read before HOLE ERTH knew more kinds of discs are still good, unless hardly anything was found.
     var current: Bool { version == Self.version || (version == 2 && (inside > 5 || (containers.isEmpty && otherDownloads.isEmpty))) }
 
     var pageURL: URL { URL(string: "https://archive.org/details/\(identifier)")! }
@@ -54,7 +54,7 @@ struct ArchiveError: LocalizedError {
 }
 
 enum ArchiveOrg {
-    static let userAgent = "ClipDisc/3.0 (macOS clipart viewer; caches everything it fetches)"
+    static let userAgent = "HoleErth/3.0 (macOS clipart viewer; caches everything it fetches)"
     /// At most six requests at a time to any one server, and sixteen in all: archive.org is a non-profit, be gentle.
     final class Gate: @unchecked Sendable {
         private let cond = NSCondition()
@@ -70,11 +70,11 @@ enum ArchiveOrg {
         }
     }
     static let gate = Gate()
-    static let fetchedNotification = Notification.Name("ClipDiscRemoteFetched")
+    static let fetchedNotification = Notification.Name("HoleErthRemoteFetched")
 
     static let cacheRoot: URL = {
         // Tests can point the cache elsewhere so they measure a cold start without touching the user's cache.
-        let u = ProcessInfo.processInfo.environment["CLIPDISC_REMOTE_CACHE"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        let u = ProcessInfo.processInfo.environment["HOLEERTH_REMOTE_CACHE"].map { URL(fileURLWithPath: $0, isDirectory: true) }
             ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("ClipDisc/Remote", isDirectory: true)
         try? FileManager.default.createDirectory(at: u.appendingPathComponent("files"), withIntermediateDirectories: true)
         return u
@@ -256,7 +256,7 @@ enum ArchiveOrg {
         defer { if debugTiming { print(String(format: "  front door %.2fs", Date().timeIntervalSince(t))) } }
         return try fetch(url, timeout: timeout, attempts: 3)
     }
-    static let debugTiming = ProcessInfo.processInfo.environment["CLIPDISC_DEBUG_TIMING"] != nil
+    static let debugTiming = ProcessInfo.processInfo.environment["HOLEERTH_DEBUG_TIMING"] != nil
 
     /// A stretch of a large file. Asking past its end gives what there is.
     static func range(_ url: URL, _ r: Range<Int>) throws -> Data {

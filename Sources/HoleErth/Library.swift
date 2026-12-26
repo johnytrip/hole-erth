@@ -271,7 +271,7 @@ enum DiscImageMounter {
               let ents = plist["system-entities"] as? [[String: Any]],
               let mp = ents.compactMap({ $0["mount-point"] as? String }).first else {
             let msg = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            throw NSError(domain: "ClipDisc", code: 1, userInfo: [NSLocalizedDescriptionKey: msg.isEmpty ? "No readable volume found" : msg])
+            throw NSError(domain: "HoleErth", code: 1, userInfo: [NSLocalizedDescriptionKey: msg.isEmpty ? "No readable volume found" : msg])
         }
         return URL(fileURLWithPath: mp)
     }

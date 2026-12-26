@@ -5,7 +5,7 @@
     <key>CFBundleName</key><string>HOLE ERTH</string>
     <key>CFBundleDisplayName</key><string>HOLE ERTH</string>
     <key>CFBundleIdentifier</key><string>local.clipdisc.browser</string>
-    <key>CFBundleExecutable</key><string>ClipDisc</string>
+    <key>CFBundleExecutable</key><string>HoleErth</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>3.0</string>
