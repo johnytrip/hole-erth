@@ -10,23 +10,27 @@ import Accelerate
 /// pictures and a picture can find words. Runs on this Mac only; nothing is sent anywhere.
 /// Licence: Apple Machine Learning Research Model License (non-commercial research use).
 enum MeaningSetup {
-    struct File: Sendable { let remote: String; let local: String; let size: Int; let sha256: String? }
+    struct File: Sendable { let remote: String; let local: String; let size: Int; let sha256: String }
 
     private static let hf = "https://huggingface.co/apple/coreml-mobileclip/resolve/main/"
     private static let gh = "https://raw.githubusercontent.com/apple-aiml-research/ml-mobileclip/main/ios_app/MobileCLIPExplore/Resources/"
     static let files: [File] = [
-        File(remote: hf + "mobileclip_s2_image.mlpackage/Manifest.json", local: "image.mlpackage/Manifest.json", size: 617, sha256: nil),
+        File(remote: hf + "mobileclip_s2_image.mlpackage/Manifest.json", local: "image.mlpackage/Manifest.json",
+             size: 617, sha256: "6a1a3f93b8dca6c237dbb5dc7b19bb3c987042d14860288304986c099d8796b6"),
         File(remote: hf + "mobileclip_s2_image.mlpackage/Data/com.apple.CoreML/model.mlmodel", local: "image.mlpackage/Data/com.apple.CoreML/model.mlmodel",
              size: 299_056, sha256: "2aeb3359f6cde65e9f9248ec2a742e9939bd4bbf48c2f55fcd255b4504d96a1b"),
         File(remote: hf + "mobileclip_s2_image.mlpackage/Data/com.apple.CoreML/weights/weight.bin", local: "image.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
              size: 71_397_632, sha256: "6cbc7fb06b6072c1cae9c4496d67e0e6217adbf726dfeb82e44d4efe87c34c00"),
-        File(remote: hf + "mobileclip_s2_text.mlpackage/Manifest.json", local: "text.mlpackage/Manifest.json", size: 617, sha256: nil),
+        File(remote: hf + "mobileclip_s2_text.mlpackage/Manifest.json", local: "text.mlpackage/Manifest.json",
+             size: 617, sha256: "ea6a189d82fee2ee36eadb99022cda66a7f6b50a4bf9cc1d9541c7ea3b4242a0"),
         File(remote: hf + "mobileclip_s2_text.mlpackage/Data/com.apple.CoreML/model.mlmodel", local: "text.mlpackage/Data/com.apple.CoreML/model.mlmodel",
              size: 128_127, sha256: "b8651b6d030bae419a9548b41c8fae11f96b59cfa21b6e532a4c4434522b4b80"),
         File(remote: hf + "mobileclip_s2_text.mlpackage/Data/com.apple.CoreML/weights/weight.bin", local: "text.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
              size: 126_866_880, sha256: "8e8d5454f104b6cbb58d98bf11e038ff1f1943599efea111260a832f094cd0ce"),
-        File(remote: gh + "clip-vocab.json", local: "clip-vocab.json", size: 1_197_317, sha256: nil),
-        File(remote: gh + "clip-merges.txt", local: "clip-merges.txt", size: 3_194_958, sha256: nil),
+        File(remote: gh + "clip-vocab.json", local: "clip-vocab.json",
+             size: 1_197_317, sha256: "7aeb221a2a93047170070379743b49204c13d6993d9947323cd94b75c1f657ba"),
+        File(remote: gh + "clip-merges.txt", local: "clip-merges.txt",
+             size: 3_194_958, sha256: "7e0847f6fced8bd28a736dcaeab20e64ac19010771700197ba479a0a8e517d4f"),
     ]
     static var downloadSize: Int { files.reduce(0) { $0 + $1.size } }
     static let licenseNote = "Meaning search uses Apple’s MobileCLIP-S2 model, licensed by Apple for non-commercial research use only."
@@ -54,7 +58,7 @@ enum MeaningSetup {
         for f in files {
             let dest = staging.appendingPathComponent(f.local)
             try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if let s = (try? fm.attributesOfItem(atPath: dest.path))?[.size] as? Int, s == f.size, f.sha256 == nil || sha256(dest) == f.sha256 {
+            if let s = (try? fm.attributesOfItem(atPath: dest.path))?[.size] as? Int, s == f.size, sha256(dest) == f.sha256 {
                 done += f.size; continue      // already here from an interrupted install
             }
             try? fm.removeItem(at: dest)
@@ -64,7 +68,7 @@ enum MeaningSetup {
             }
             let size = (try? fm.attributesOfItem(atPath: dest.path))?[.size] as? Int ?? -1
             guard size == f.size else { throw ArchiveError("A model file arrived incomplete (\(dest.lastPathComponent)). Please try again.") }
-            if let want = f.sha256, sha256(dest) != want { try? fm.removeItem(at: dest); throw ArchiveError("A model file didn’t match Apple’s checksum. Please try again.") }
+            if sha256(dest) != f.sha256 { try? fm.removeItem(at: dest); throw ArchiveError("A model file didn’t match Apple’s checksum. Please try again.") }
             done += f.size
         }
         progress(0.97, "Preparing the model for this Mac…")

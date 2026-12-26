@@ -313,6 +313,7 @@ extension SelfTest {
         let plain = try? DiscImage.plain(bin)
         check(plain?.lastPathComponent == "disc 2.iso" && (try? Data(contentsOf: iso)) == words && plain.flatMap { try? Data(contentsOf: $0) }?.count == 4 * 2048
               && !((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).contains { $0.hasSuffix(".part") }, "a raw copy leaves the disc image beside it alone, and nothing half done")
+        check((try? DiscImage.plain(bin))?.lastPathComponent == "disc 2.iso" && !fm.fileExists(atPath: dir.appendingPathComponent("disc 3.iso").path), "the same disc again makes no second copy")
     }
 
     /// `--disc-test <scratch> <archive.org item> <word>`: opens a disc online, checks that its pictures can be read, looks through it and searches it. Goes online.

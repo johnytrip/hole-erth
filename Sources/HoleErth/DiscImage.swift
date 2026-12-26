@@ -326,8 +326,6 @@ final class DiscImage {
         try h.seek(toOffset: 0)
         let fm = FileManager.default, stem = from.deletingPathExtension()
         var to = stem.appendingPathExtension("iso"), n = 2
-        // Another disc image may have that name already: it stays.
-        while to != from, fm.fileExists(atPath: to.path) { to = stem.deletingLastPathComponent().appendingPathComponent("\(stem.lastPathComponent) \(n).iso"); n += 1 }
         let work = to.appendingPathExtension(UUID().uuidString + ".part")
         defer { try? fm.removeItem(at: work) }       // gone already when all went well
         fm.createFile(atPath: work.path, contents: nil)
@@ -338,6 +336,11 @@ final class DiscImage {
             try o.write(contentsOf: p)
         }
         try o.close()
+        // Another disc image may have that name already: it stays. If it is the same disc, saved before, one is enough.
+        while to != from, fm.fileExists(atPath: to.path) {
+            if fm.contentsEqual(atPath: work.path, andPath: to.path) { return to }
+            to = stem.deletingLastPathComponent().appendingPathComponent("\(stem.lastPathComponent) \(n).iso"); n += 1
+        }
         if from == to {
             var old: NSURL?
             try fm.trashItem(at: from, resultingItemURL: &old)
