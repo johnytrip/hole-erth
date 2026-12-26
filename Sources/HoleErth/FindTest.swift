@@ -76,7 +76,7 @@ extension SelfTest {
             p.arguments = ["-c", "--format", "zip", "-f", pack.path, "-C", from.path, "out"]; try? p.run(); p.waitUntilExit()
             _ = try? Library.unpack([pack], in: target)
         }
-        check(FileManager.default.fileExists(atPath: target.appendingPathComponent("out/escape.txt").path) && !FileManager.default.fileExists(atPath: beside.appendingPathComponent("escape.txt").path), "a link in first ZIP doesn't lead the next first out of the folder")
+        check(FileManager.default.fileExists(atPath: target.appendingPathComponent("out/escape.txt").path) && !FileManager.default.fileExists(atPath: beside.appendingPathComponent("escape.txt").path), "a link in one ZIP doesn't lead the next first out of the folder")
         for (name, kind) in [("mac", ["-fs", "HFS+", "-layout", "SPUD"]), ("floppy", ["-fs", "MS-DOS FAT12", "-layout", "NONE"])] {
             let out = discs.appendingPathComponent(name + ".dmg"); try? FileManager.default.removeItem(at: out)
             let ok = run(["create", "-size", name == "mac" ? "4m" : "1440k", "-format", "UDTO", "-srcfolder", src.path, "-volname", "X", "-ov"] + kind + [out.path]), at = [out, discs.appendingPathComponent(name + ".dmg.cdr")].first { FileManager.default.fileExists(atPath: $0.path) }
