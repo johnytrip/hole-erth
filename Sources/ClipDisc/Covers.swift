@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-// COVERS: whole discs, zines and catalogues on FIND's wall, to look inside of.
+// WHOLE ISSUES: whole discs, zines and magazines on FIND's wall, to look inside of.
 
 struct Cover: Identifiable, Hashable, Sendable {
     let id: String              // archive.org item
@@ -136,7 +136,7 @@ struct CoverWall: View {
                 if covers.list.isEmpty {
                     if covers.busy { Digging() } else {
                         VStack(alignment: .leading, spacing: 12 * k) {
-                            Text("No covers.").ink(34, bold: true)
+                            Text("Nothing here.").ink(34, bold: true)
                             Text(covers.note ?? "Try another word, or tick another pile.").ink(16.5)
                         }
                     }
@@ -184,7 +184,7 @@ struct CoverWall: View {
         .simultaneousGesture(TapGesture().onEnded { pick(c); focused = true })
         .contextMenu {
             Button("Look Inside") { desk.lookInside(c.id, lib: lib) }
-            Button("See Its Page") { NSWorkspace.shared.open(c.page) }
+            Button("See on archive.org") { NSWorkspace.shared.open(c.page) }
         }
         .help(c.title)
         .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
@@ -222,8 +222,8 @@ struct CoverLook: View {
                 SolidButton(title: "LOOK INSIDE", height: 50) { desk.lookInside(cover.id, lib: lib) }
                     .disabled(desk.fetching != nil).padding(.vertical, 8 * k)
                 HStack(spacing: 18 * k) {
-                    if cover.kind == .discs { WordButton("SAVE IT ON THIS MAC", size: 13) { desk.save(cover.id, lib: lib) }.disabled(lib.downloading != nil || desk.fetching != nil).help("Downloads the whole disc. It asks first and says how big it is.") }
-                    WordButton("SEE ITS PAGE", size: 13) { NSWorkspace.shared.open(cover.page) }.help("On archive.org")
+                    if cover.kind == .discs { WordButton("SAVE ON THIS MAC", size: 13) { desk.save(cover.id, lib: lib) }.disabled(lib.downloading != nil || desk.fetching != nil).help("Downloads the whole disc. It asks first and says how big it is.") }
+                    WordButton("SEE ON ARCHIVE.ORG", size: 13) { NSWorkspace.shared.open(cover.page) }
                 }
             }
             .padding(18 * k)
@@ -236,8 +236,8 @@ struct CoverHint: View {
     @Environment(\.k) private var k
     var body: some View {
         VStack(alignment: .leading, spacing: 14 * k) {
-            Text("Click a cover.").ink(30, bold: true)
-            ForEach([("RETURN", "look inside"), ("ARROWS", "walk the wall"), ("⌘ +  ⌘ −", "bigger, smaller"), ("GO BACK", "to the covers again")], id: \.0) { a, b in
+            Text("Click a disc or an issue.").ink(30, bold: true)
+            ForEach([("RETURN", "look inside"), ("ARROWS", "walk the wall"), ("⌘ +  ⌘ −", "bigger, smaller"), ("GO BACK", "to the whole issues again")], id: \.0) { a, b in
                 HStack(spacing: 0) { Text(a).ink(14.5, bold: true).frame(width: 110 * k, alignment: .leading); Text(b).ink(16.5) }
             }
             Spacer(minLength: 0)

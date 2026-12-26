@@ -42,7 +42,7 @@ struct RemoteDisc: Codable, Sendable {
 
     var pageURL: URL { URL(string: "https://archive.org/details/\(identifier)")! }
     var coverURL: URL { URL(string: "https://archive.org/services/img/\(identifier)")! }
-    /// What SAVE IT ON THIS MAC fetches.
+    /// What SAVE ON THIS MAC fetches.
     var wholes: [RemoteFile] { let w = containers + (inside == 0 ? packs ?? [] : []); return w.isEmpty ? entries.map(\.file) : w }
     var downloadSize: Int { wholes.reduce(0) { $0 + $1.size } }
 }

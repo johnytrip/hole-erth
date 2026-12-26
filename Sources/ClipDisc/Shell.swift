@@ -45,9 +45,9 @@ final class Desk: ObservableObject {
         guard let s = trail.popLast() else { return }
         NSApp?.keyWindow?.makeFirstResponder(nil)
         if s != spot(lib) { returning = s }
-        link = nil
-        if let d = s.disc, d != lib.opened { lib.reopen(d, search: s.search, picture: s.picture) }
+        if let d = s.disc { if d != lib.opened { lib.reopen(d, search: s.search, picture: s.picture) } } else if lib.opened != nil { lib.closeDisc() }
         covers = s.covers; inside = s.inside
+        link = address(lib)
         if lib.searchText != s.search { lib.searchText = s.search }
         lib.exploreMode = s.mode
         if lib.similarTo != s.similar { lib.similarTo = s.similar }
@@ -80,22 +80,61 @@ final class Desk: ObservableObject {
     @Published var inside = false { didSet { Digger.shared.inside = inside } }
     /// Whole discs, zines and catalogues on the wall instead of single pictures.
     @Published var covers = false { didSet { Digger.shared.resting = covers; if covers && inside { inside = false } } }
+    /// The card shows what you are inside of, although a picture is picked.
+    @Published var about = false
     /// The big preview over FIND, and the sheet for a pile.
     @Published var large: Big?
     @Published var pile: Pile?
-    /// A link in the search box. It is never searched for.
+    /// The link in the box. It is never searched for, and it stays there for as long as you are inside of what it leads to.
     @Published var link: String?
+    /// The link of the archive.org disc you are inside of.
+    private func address(_ lib: Library) -> String? {
+        guard inside, case .archive(let d)? = lib.opened else { return nil }
+        return "archive.org/details/" + d
+    }
+    /// The link in the box still has to be opened.
+    func waiting(_ lib: Library) -> Bool {
+        guard let l = link, ArchiveOrg.looksLikeLink(l) else { return false }
+        guard inside, case .archive(let d)? = lib.opened else { return true }
+        return ArchiveOrg.link(l)?.id != d
+    }
     /// What is being fetched before it can open.
     @Published private(set) var fetching: String?
     private var request = 0
 
-    private func goInside(_ lib: Library) { covers = false; inside = true; link = nil; place = .find }
+    private func goInside(_ lib: Library) {
+        covers = false; inside = true; place = .find
+        if link == nil || waiting(lib) { link = address(lib) }
+    }
+
+    /// Out of the disc, folder or file, which closes it. From then on only the ticked piles are searched.
+    func goOut(_ lib: Library) {
+        request += 1; fetching = nil
+        if lib.opened != nil || lib.rootURL != nil { lib.closeDisc() }
+        inside = false; link = nil
+    }
+
+    /// Single pictures, or whole issues. Whole things are chosen from outside.
+    func show(covers on: Bool, _ lib: Library) {
+        if on && inside { goOut(lib) }
+        if on { lib.similarTo = nil }
+        covers = on; place = .find
+    }
+
+    /// The app was opened: back inside of what was open yesterday.
+    func begin(_ lib: Library) {
+        lib.restoreLast()
+        guard lib.opened != nil else { return }
+        inside = true; link = address(lib)
+        returning = spot(lib)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.returning = nil }
+    }
 
     /// Something of your own: chosen, or dropped on the window.
     func bring(_ urls: [URL], lib: Library) {
         guard !urls.isEmpty else { return }
         request += 1; fetching = nil
-        if lib.take(urls) { goInside(lib) } else { place = .find }
+        if lib.take(urls) { link = nil; goInside(lib) } else { place = .find }
     }
 
     /// Opens what an archive.org link leads to: a disc, an issue to leaf through, or a collection to make a pile of.
@@ -106,6 +145,7 @@ final class Desk: ObservableObject {
         }
         NSApp?.keyWindow?.makeFirstResponder(nil)
         place = .find
+        if ArchiveOrg.looksLikeLink(text) { link = text.trimmingCharacters(in: .whitespacesAndNewlines) }
         request += 1
         let me = request
         fetching = "Opening it on archive.org"
@@ -116,9 +156,8 @@ final class Desk: ObservableObject {
             switch got {
             case .failure(let e): lib.errorMessage = e.localizedDescription
             case .success(.disc): lib.openArchive(l.id); goInside(lib)
-            case .success(.collection(let p)): link = nil; pile = p
+            case .success(.collection(let p)): pile = p
             case .success(.scans(let i)):
-                link = nil
                 let doc = i.docs.first { $0.name == l.doc } ?? i.docs[0]
                 large = Big(item: Digger.shared.add(i.ref(doc, l.leaf ?? 0)), issue: l.leaf == nil, new: true)
             }
@@ -138,7 +177,7 @@ final class Desk: ObservableObject {
         NSApp?.keyWindow?.makeFirstResponder(nil)
         if let d = h.disc, lib.opened != .archive(d) { lib.reopen(.archive(d), search: "", picture: h.picture) }
         else { lib.similarTo = nil; lib.searchText = ""; if lib.itemsByID[h.picture] != nil { lib.selection = h.picture } }
-        goInside(lib)
+        link = nil; goInside(lib)
     }
 
     /// Downloads a whole disc from its cover.
@@ -162,7 +201,7 @@ final class Desk: ObservableObject {
         let w = words.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         guard !w.isEmpty else { return }
         NSApp?.keyWindow?.makeFirstResponder(nil)
-        link = nil; covers = false; inside = false
+        goOut(lib); covers = false
         lib.selection = nil
         lib.similarTo = nil
         lib.searchText = w.joined(separator: ", ")
@@ -233,14 +272,16 @@ struct ShellView: View {
         .onChange(of: undoManager) { _, u in studio.undoManager = u }
         .onChange(of: desk.place) { _, p in follow(p) }
         .onChange(of: desk.spot(lib)) { a, b in desk.moved(from: a, to: b) }
-        .onDrop(of: [.fileURL, .url], isTargeted: nil) { providers in
+        .onDrop(of: [.fileURL, .url, .image, .item], isTargeted: nil) { providers in
+            // On PAGE, whatever is let go beside the sheet still goes on it.
+            if desk.place == .page { return PageDrop.files(providers, lib: lib, studio: studio) }
             // A picture from the wall, let go over the wall, is no import.
-            let from = providers.filter { !$0.hasItemConformingToTypeIdentifier(UTType.clipAsset.identifier) && $0.canLoadObject(ofClass: URL.self) }
+            let from = providers.filter { !$0.hasItemConformingToTypeIdentifier(UTType.clipAsset.identifier) && PageDrop.hasFile($0) }
             guard !from.isEmpty else { return false }
             Task {
                 var urls: [URL] = []
                 for p in from {
-                    if let u = await withCheckedContinuation({ (c: CheckedContinuation<URL?, Never>) in _ = p.loadObject(ofClass: URL.self) { u, _ in c.resume(returning: u) } }) { urls.append(u) }
+                    if let u = await PageDrop.url(of: p) { urls.append(u) }
                 }
                 desk.receive(urls, lib: lib, studio: studio)
             }
@@ -267,7 +308,31 @@ struct ShellView: View {
                 }
                 .buttonStyle(.plain)
                 .help("⌘\(Place.allCases.firstIndex(of: p)! + 1)")
+                .modifier(PageTab(on: p == .page))
             }
         }
+    }
+}
+
+/// PAGE in the corner takes what you drag: let go on it and it is on the page, wait over it and the page opens.
+private struct PageTab: ViewModifier {
+    @EnvironmentObject var lib: Library
+    @EnvironmentObject var studio: Studio
+    @EnvironmentObject var desk: Desk
+    let on: Bool
+    @State private var over = false
+    func body(content: Content) -> some View {
+        if on {
+            content
+                .onDrop(of: PageDrop.kinds, isTargeted: $over) { providers in
+                    guard PageDrop.take(providers, lib: lib, studio: studio) else { return false }
+                    desk.place = .page
+                    return true
+                }
+                .task(id: over) {
+                    guard over, desk.place != .page, (try? await Task.sleep(for: .seconds(0.6))) != nil else { return }
+                    desk.place = .page
+                }
+        } else { content }
     }
 }

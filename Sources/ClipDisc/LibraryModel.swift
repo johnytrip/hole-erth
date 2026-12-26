@@ -132,9 +132,17 @@ final class Library: ObservableObject {
         }
     }
     @Published var sortOrder: SortOrder = .name { didSet { if sortOrder == .shuffle { shuffleSeed = UInt64.random(in: 1...UInt64.max) }; refilter() } }
-    @Published var similarTo: String? { didSet { refilter() } }
+    @Published var similarTo: String? { didSet { prepareExplore(); refilter() } }
     /// Which way "find more" goes from `similarTo`.
-    @Published var exploreMode: Explore = .looksLike { didSet { if similarTo != nil { refilter() } } }
+    @Published var exploreMode: Explore = .looksLike { didSet { if similarTo != nil && exploreMode != oldValue { prepareExplore(); refilter() } } }
+    /// The picture LOOKS LIKE or OPPOSITE OF starts from. It can come from anywhere.
+    fileprivate(set) var exploreRef: ClipItem?
+    /// What is dug for in the piles because of it: what it shows, or the opposites. Nil while that is being worked out.
+    @Published fileprivate(set) var exploreWords: [String]?
+    fileprivate(set) var exploreVector: [Float]?
+    /// What was dug up before and fits, the best first.
+    fileprivate var explorePool: [ClipItem] = []
+    fileprivate var exploreRun = 0
 
     // Meaning (MobileCLIP): search by meaning, word chips, readings.
     @Published fileprivate(set) var meaningIndex: MeaningIndex?
@@ -142,6 +150,7 @@ final class Library: ObservableObject {
     /// One concept of a multi-part search ("time is money" → time), or nil for all of them.
     @Published var meaningFocus: Int? { didSet { if oldValue != meaningFocus { refilter() } } }
     @Published fileprivate(set) var subjectWord: [String: Int] = [:]
+    fileprivate var onIt: (key: String, words: [String]) = ("", [])
     @Published fileprivate(set) var meaningGeneration = 0
     /// Pictures the model has looked at (including ones it couldn't read).
     @Published fileprivate(set) var meaningSeen = 0
@@ -191,7 +200,6 @@ final class Library: ObservableObject {
     fileprivate var fetchObserver: NSObjectProtocol?
     fileprivate var remoteCancel = Atomic(false)
     fileprivate var analysisTimer: Timer?
-    fileprivate var autoArea = true
     /// The disc being looked through, and how far that is.
     fileprivate var looked: String?
     @Published fileprivate(set) var looking: String?
@@ -307,7 +315,7 @@ final class Library: ObservableObject {
 
     private func refilter() {
         // "Find more" from a picture shows its whole list; the search comes back when you go back.
-        let exploring = similarTo.flatMap { itemsByID[$0] } != nil
+        let exploring = exploreRef != nil
         let useMeaning = !exploring && meaningQuery != nil && meaningReady && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         // With meaning search the whole phrase goes to the model; typed moods and categories aren't separate filters then.
         let q = SearchQuery(useMeaning || exploring ? "" : searchText, baseThreshold: Float(vibeStrength))
@@ -321,7 +329,7 @@ final class Library: ObservableObject {
         let collSet = collectionItems.map(Set.init)
 
         var base: [ClipItem]
-        if let sim = similarTo, let ref = itemsByID[sim] {
+        if let ref = exploreRef {
             base = explore(ref, limit: 150)
         } else {
             switch sidebar {
@@ -482,26 +490,27 @@ final class Library: ObservableObject {
 
     // MARK: Opening discs
 
-    enum Bring { case disc, folder, file }
+    /// What you are inside of, in words: "this disc", "this folder".
+    var placeWord: String {
+        switch opened {
+        case .files(let f)?: f.count == 1 ? "this file" : "these files"
+        case .place(let u)?: Self.discImages.contains(u.pathExtension.lowercased()) || u.path.hasPrefix("/Volumes/") ? "this disc" : "this folder"
+        default: "this disc"
+        }
+    }
+
     nonisolated static let discImages: Set<String> = ["iso", "cdr", "toast", "img", "dmg"]
 
     /// Asks for something of your own. Empty when you change your mind.
-    func choose(_ what: Bring) -> [URL] {
+    func choose() -> [URL] {
         let panel = NSOpenPanel()
         panel.prompt = "Import"
-        panel.canChooseDirectories = what != .file
-        panel.canChooseFiles = what != .folder
-        panel.allowsMultipleSelection = what == .file
-        switch what {
-        case .disc:
-            panel.message = "Choose a CD in the drive, or a disc image: ISO, CDR, Toast, IMG or DMG."
-            panel.allowedContentTypes = [.volume, .folder, .diskImage] + Self.discImages.compactMap { UTType(filenameExtension: $0) }
-            if !Self.insertedDiscs().isEmpty { panel.directoryURL = URL(fileURLWithPath: "/Volumes") }
-        case .folder: panel.message = "Choose a folder with pictures. HOLE ERTH only reads it."
-        case .file:
-            panel.message = "Choose one picture or more. PDFs and ZIPs work too."
-            panel.allowedContentTypes = [.image, .pdf, .zip] + ImageFormat.localExtensions.compactMap { UTType(filenameExtension: $0) }
-        }
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = true
+        panel.message = "Choose a disc, a folder or files. Disc images, PDFs and ZIPs work too. HOLE ERTH only reads them."
+        panel.allowedContentTypes = [.volume, .folder, .diskImage, .image, .pdf, .zip] + (Self.discImages.sorted() + ImageFormat.localExtensions).compactMap { UTType(filenameExtension: $0) }
+        if !Self.insertedDiscs().isEmpty { panel.directoryURL = URL(fileURLWithPath: "/Volumes") }
         return panel.runModal() == .OK ? panel.urls : []
     }
 
@@ -572,6 +581,7 @@ final class Library: ObservableObject {
         scanTask?.cancel(); analysisCancelled.set(true)
         store?.save()
         if let m = mountedImage { DiscImageMounter.detach(m); mountedImage = nil }
+        similarTo = nil; isScanning = false; remoteNote = nil; sidebar = .all
         rootURL = nil; items = []; areas = []; discTitle = ""; selection = nil; store = nil; similarity = nil; clearMeaning()
         duplicateGroups = []; duplicateIndex = [:]; isAnalyzing = false
         clearRemote(); opened = nil
@@ -626,7 +636,7 @@ final class Library: ObservableObject {
             await MainActor.run {
                 guard run == self.loadRun, self.rootURL == root else { return }
                 // A disc is known by the pictures of the first formats the app could read, so what was kept from it still belongs to it.
-                let old = result.items.filter { ![.pdf, .psd, .svg, .webp, .heic].contains($0.format) }, by = old.isEmpty ? result.items : old
+                let old = result.items.filter { ![.pdf, .psd, .svg, .webp, .heic, .other].contains($0.format) }, by = old.isEmpty ? result.items : old
                 let key = AssetStore.key(title: self.discTitle, itemCount: by.count, firstIDs: by.map(\.id).sorted().prefix(8).map { $0 })
                 ThumbnailCache.shared.diskDirectory = ThumbnailCache.cacheDirectory(discKey: key)
                 self.areas = result.areas
@@ -634,11 +644,7 @@ final class Library: ObservableObject {
                 self.isScanning = false
                 self.status = "\(result.items.count) images in \(result.archiveCount) archives"
                 if result.items.count == 1 { self.selection = result.items[0].id }
-                // Start on the clipart, shuffled: the most inviting first view.
-                if let clip = result.areas.first(where: { ($0.id + " " + ($0.description ?? "")).uppercased().contains("CLIP") }) {
-                    self.sidebar = .area(clip.id)
-                    self.sortOrder = .shuffle
-                }
+                if result.areas.count > 1 { self.sortOrder = .shuffle }       // a bit of every folder first
                 self.startAnalysis(key: key)
             }
         }
@@ -813,7 +819,7 @@ extension Library {
         detachImage()
         let token = ArchiveOrg.cacheRoot.appendingPathComponent(id)
         rootURL = token
-        remote = nil; remoteNote = nil; remoteEntries = [:]; remoteURLToID = [:]; autoArea = true; looked = nil; looking = nil
+        remote = nil; remoteNote = nil; remoteEntries = [:]; remoteURLToID = [:]; looked = nil; looking = nil
         discTitle = id
         items = []; areas = []; selection = nil; sidebar = .all; resetFilters(); restoreCarried()
         store = nil; similarity = nil; duplicateGroups = []; duplicateIndex = [:]; clearMeaning()
@@ -842,7 +848,7 @@ extension Library {
                     self.isScanning = false
                     self.status = "\(result.items.count) pictures on archive.org"
                     if result.items.count == 1, result.zips.isEmpty { self.selection = result.items[0].id }
-                    self.pickClipartArea()
+                    if result.areas.count > 1 { self.sortOrder = .shuffle }       // a bit of every folder first
                     self.startAnalysis(key: key)
                     self.expandZips(result, disc: disc, cancel: cancel)
                 }
@@ -856,14 +862,6 @@ extension Library {
                 }
             }
         }
-    }
-
-    private func pickClipartArea() {
-        guard autoArea, sidebar == .all,
-              let clip = areas.first(where: { ($0.id + " " + ($0.description ?? "")).uppercased().contains("CLIP") }) else { return }
-        autoArea = false
-        sidebar = .area(clip.id)
-        sortOrder = .shuffle
     }
 
     /// Pictures packed in ZIPs inside the disc: fetched in the background (four at a time), picture folders first.
@@ -894,7 +892,6 @@ extension Library {
                             guard !cancel.get() else { return }
                             self.items.append(contentsOf: batch)
                             self.areas = RemoteScanner.areas(self.items, disc)
-                            self.pickClipartArea()
                             self.remoteNote = d < total ? "Opening archives on the disc: \(d) of \(total)…"
                                 : all > total ? "Showing pictures from \(total) of \(all) archives. Save it on this Mac to see everything." : nil
                             self.scheduleAnalysis()
@@ -1001,6 +998,11 @@ extension Library {
             return ArchiveOrg.isDisc(d) ? (d, String(id[id.index(after: s)...])) : nil
         }
         if let d = dug(i.id) { return d }
+        // One of several pictures that were put on archive.org together.
+        if i.id.hasPrefix("dug::"), i.page == nil, let s = i.id.dropFirst(5).firstIndex(of: "/") {
+            let d = String(i.id[i.id.index(i.id.startIndex, offsetBy: 5)..<s])
+            if let k = Scans.known(d), k.pictures.count > 1 { return (d, String(i.id[i.id.index(after: s)...])) }
+        }
         guard let e = KeptStore.shared.entry(for: i) else { return nil }
         if e.disc == keptDiscKey, itemsByID[e.itemID] != nil { return (nil, e.itemID) }
         if let d = dug(e.itemID) { return d }
@@ -1215,11 +1217,18 @@ extension Library {
         return out
     }
 
-    /// Most common subjects among the pictures shown, as one-click searches.
-    var wordChips: [(String, Int)] {
+    /// Most common subjects among the pictures shown.
+    var wordChips: [(String, Int)] { commonWords(filtered) }
+    /// What is on the whole disc, word by word. A search doesn't change it.
+    var wordsOnIt: [String] {
+        let key = "\(discTitle)|\(items.count)|\(subjectWord.count)"
+        if onIt.key != key { onIt = (key, commonWords(items).map(\.0)) }
+        return onIt.words
+    }
+    private func commonWords(_ list: [ClipItem]) -> [(String, Int)] {
         guard !subjectWord.isEmpty else { return [] }
         var counts: [Int: Int] = [:]
-        for i in filtered { if let w = subjectWord[i.id] { counts[w, default: 0] += 1 } }
+        for i in list { if let w = subjectWord[i.id] { counts[w, default: 0] += 1 } }
         let words = WordSpace.shared.shows
         return counts.filter { $0.value >= 2 }.sorted { ($0.value, words[$1.key]) > ($1.value, words[$0.key]) }
             .prefix(16).map { (words[$0.key], $0.value) }
@@ -1239,26 +1248,75 @@ extension Library {
         similarTo = item.id
     }
 
+    /// Works out what the picture shows and which of the finds go with it. A picture from archive.org has to be looked at first.
+    fileprivate func prepareExplore() {
+        exploreRun += 1
+        exploreVector = nil; explorePool = []
+        if exploreWords != nil { exploreWords = nil }
+        guard let id = similarTo, let item = anyItem(id) else { exploreRef = nil; return }
+        exploreRef = item
+        let me = exploreRun, mode = exploreMode, known = meaningIndex?.vector(id) ?? Digger.shared.all[id]?.look, called = Digger.shared.all[id]?.word ?? ""
+        let found = Digger.shared.inside ? [] : Digger.shared.all.values.filter { $0.item.id != id && $0.look != nil }, prior = ideaPrior
+        Task.detached(priority: .userInitiated) {
+            guard let m = MeaningModel.shared, let v = known ?? Self.picture(item).flatMap({ m.embed(image: $0) }) else {
+                await MainActor.run { if me == self.exploreRun { self.exploreWords = [] } }
+                return
+            }
+            WordSpace.shared.prepare()
+            for _ in 0..<100 where !WordSpace.shared.isReady { try? await Task.sleep(for: .milliseconds(100)) }      // someone else is preparing it
+            let r = WordSpace.shared.isReady ? WordSpace.shared.readings(v, ideaPrior: prior) : (shows: [], ideas: [])
+            let words = mode == .looksLike ? ([called] + r.shows.prefix(1).map(\.0).filter { $0 != called }).filter { !$0.isEmpty } : Self.opposite(shows: r.shows.map(\.0), ideas: r.ideas.map(\.0))
+            var pool: [(ClipItem, Float)] = []
+            if mode == .looksLike {
+                pool = found.map { ($0.item, MeaningModel.dot($0.look!, v)) }.filter { $0.1 >= Dig.alike }
+            } else {
+                let want = words.compactMap { Dig.Match.of($0, m) }
+                pool = found.compactMap { f in want.compactMap { $0.shows(f.look!) ? $0.score(f.look!).stands : nil }.max().map { (f.item, $0) } }
+            }
+            pool.sort { $0.1 > $1.1 }
+            let list = pool.prefix(80).map(\.0)
+            await MainActor.run {
+                guard me == self.exploreRun else { return }
+                self.exploreVector = v; self.explorePool = list; self.exploreWords = words
+                self.refilter()
+            }
+        }
+    }
+    nonisolated private static func picture(_ i: ClipItem) -> CGImage? { i.page?.preview() ?? (try? i.loadData()).flatMap(i.decode) }
+
     fileprivate func explore(_ ref: ClipItem, limit: Int) -> [ClipItem] {
         switch exploreMode {
-        case .looksLike: return related(to: ref, limit: limit)
-        case .oppositeOf: return opposites(of: ref, limit: limit)
+        case .looksLike where itemsByID[ref.id] != nil: return related(to: ref, limit: limit)
+        case .looksLike: return explorePool + alike(ref, limit: limit)
+        case .oppositeOf: return explorePool + opposites(of: ref, limit: limit)
         }
+    }
+
+    /// Pictures on the open disc that look like one from somewhere else.
+    private func alike(_ ref: ClipItem, limit: Int) -> [ClipItem] {
+        guard let mi = meaningIndex, let v = exploreVector else { return [] }
+        let s = mi.scores(v)
+        guard s.count == mi.count else { return [] }
+        return s.indices.sorted { s[$0] > s[$1] }.prefix(limit).enumerated().filter { $0.offset < 12 || s[$0.element] >= Dig.alike }.compactMap { itemsByID[mi.ids[$0.element]] }
     }
 
     /// The words OPPOSITE OF looks for: the opposites of what a picture shows and could mean.
     func opposite(_ ref: ClipItem) -> [String] {
+        if let w = exploreWords, exploreRef?.id == ref.id, exploreMode == .oppositeOf { return w }
         guard let r = readings(ref) else { return [] }
-        let own = Set(r.shows.prefix(2) + r.ideas)
+        return Self.opposite(shows: r.shows, ideas: r.ideas)
+    }
+    nonisolated static func opposite(shows: [String], ideas: [String]) -> [String] {
+        let own = Set(shows.prefix(2) + ideas)
         var out: [String] = []
         // What it plainly shows comes first, then what it could mean.
-        for w in r.shows.prefix(2) + r.ideas { for o in MeaningVocabulary.opposites[w] ?? [] where !own.contains(o) && !out.contains(o) { out.append(o); break } }
+        for w in shows.prefix(2) + ideas { for o in MeaningVocabulary.opposites[w] ?? [] where !own.contains(o) && !out.contains(o) { out.append(o); break } }
         return Array(out.prefix(3))
     }
 
     /// Pictures for each of those words, taking turns.
     private func opposites(of ref: ClipItem, limit: Int) -> [ClipItem] {
-        guard let mi = meaningIndex, let v = mi.vector(ref.id) else { return [] }
+        guard let mi = meaningIndex, let v = mi.vector(ref.id) ?? (exploreRef?.id == ref.id ? exploreVector : nil) else { return [] }
         let near = MeaningIndex.zScores(mi.scores(v))
         guard near.count == mi.count else { return [] }
         let skip = Set(duplicates(of: ref).map(\.id) + [ref.id])

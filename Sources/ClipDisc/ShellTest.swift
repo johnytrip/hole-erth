@@ -146,8 +146,9 @@ extension SelfTest {
 
         // The round handle is always in sight.
         let view = CGRect(x: -12, y: -12, width: 324, height: 424)
-        func spot(_ x: Double, _ y: Double, _ w: Double, _ h: Double, _ r: Double = 0) -> CGPoint { SelectionHandles.spot(w, h, rotation: r, center: CGPoint(x: x, y: y), visible: view) }
+        func spot(_ x: Double, _ y: Double, _ w: Double, _ h: Double, _ r: Double = 0) -> CGPoint { SelectionHandles.spot(w, h, rotation: r, center: CGPoint(x: x, y: y), visible: view, sheet: CGSize(width: 300, height: 400)) }
         check(spot(150, 200, 100, 60) == CGPoint(x: 0, y: -52) && spot(150, 20, 100, 40) == CGPoint(x: 0, y: 42) && spot(100, 200, 100, 400) == CGPoint(x: 72, y: 0), "the round handle goes above, else below, else beside")
+        check(SelectionHandles.spot(100, 40, rotation: 0, center: CGPoint(x: 150, y: 24), visible: CGRect(x: -200, y: -100, width: 800, height: 700), sheet: CGSize(width: 300, height: 400)) == CGPoint(x: 0, y: 42), "at the top edge it goes below, also when there is room above the sheet")
         check(stride(from: -180.0, to: 180, by: 15).allSatisfy { r in [(150.0, 20.0, 100.0, 40.0), (150, 200, 300, 400), (150, 200, 900, 900), (290, 5, 60, 30), (0, 400, 200, 200)].allSatisfy { b in
             let p = spot(b.0, b.1, b.2, b.3, r), a = r * .pi / 180
             return view.contains(CGPoint(x: b.0 + p.x * cos(a) - p.y * sin(a), y: b.1 + p.x * sin(a) + p.y * cos(a))) } }, "the round handle is never out of sight")
@@ -267,11 +268,11 @@ extension SelfTest {
         desk.sheet = nil
 
         lib.sidebar = .all
-        desk.find(["rabbit"], lib: lib); spin(10) { lib.meaningQuery?.text == "rabbit" || !lib.meaningReady }
+        desk.place = .find; desk.inside = true; lib.searchText = "rabbit"; spin(10) { lib.meaningQuery?.text == "rabbit" || !lib.meaningReady }
         shot("find", ShellView(), wait: 4)
         lib.selection = pick("BUNNY1.GIF")?.id
         shot("find-look", ShellView(), wait: 5)
-        desk.find(["rabbit", "telephone"], lib: lib); spin(10) { lib.meaningQuery?.text == "rabbit, telephone" || !lib.meaningReady }
+        lib.selection = nil; lib.searchText = "rabbit, telephone"; spin(10) { lib.meaningQuery?.text == "rabbit, telephone" || !lib.meaningReady }
         shot("find-both", ShellView(), wait: 4)
         print("rabbit + telephone, first ten:", lib.filtered.prefix(10).map(\.name))
 
@@ -290,6 +291,7 @@ extension SelfTest {
         shot("export", ExportSheet(), size: NSSize(width: 760, height: 700))
         desk.place = .find; lib.selection = nil; lib.searchText = ""; desk.inside = true
         shot("inside", ShellView(), wait: 2)
+        desk.link = "https://archive.org/details/kerst1000xm"; shot("link", ShellView(), wait: 2); desk.link = nil
         Digger.shared.only(["clipart", "zines", "magazines", "catalogues"]); desk.covers = true
         shot("covers", ShellView(), wait: 9)
         Covers.shared.picked = Covers.shared.list.first { $0.kind == .pages }?.id
@@ -299,6 +301,7 @@ extension SelfTest {
         desk.covers = false; Digger.shared.only(["clipart"])
         if let i = pick("BUNNY1.GIF") {
             shot("details", PictureInfo(item: i), size: NSSize(width: 360, height: 460))
+            shot("choices", PrepBar(model: PreviewModel(), item: i).choices, size: NSSize(width: 260, height: 220))
             shot("large", LargeViewer(item: i), size: NSSize(width: 960, height: 760), wait: 2)
         }
     }
@@ -368,7 +371,7 @@ extension SelfTest {
         }
         Digger.shared.clipArtOnline = false; Digger.shared.remembers = false; Digger.shared.only(["clipart"])
         lib.open(URL(fileURLWithPath: disc))
-        spin(120) { !lib.isScanning && !lib.isAnalyzing && (!lib.meaningInstalled || lib.meaningReady) }
+        spin(60) { !lib.items.isEmpty && !lib.isScanning && !lib.isAnalyzing && (!lib.meaningInstalled || lib.meaningReady) }
 
         func slogansOnPage() {
         do { let n = studio.comp.layers.count - 1, was = studio.comp.layers[n]
@@ -426,31 +429,33 @@ extension SelfTest {
             let ok = t.prepareForDragOperation(d) && t.performDragOperation(d); t.concludeDragOperation(d); spin(1)
             return log + " dropped \(ok)"
         }
-        // COVERS, links and importing, by hand. Goes online.
+        // WHOLE ISSUES, links and importing, by hand. Goes online.
         if ProcessInfo.processInfo.environment["PART"] == "find" {
             desk.place = .find; spin(1); let dg = Digger.shared, co = Covers.shared
             func paste(_ t: String) { (win.firstResponder as? NSTextView)?.insertText(t, replacementRange: NSRange(location: NSNotFound, length: 0)); spin(0.3) }
             func ready() { spin(25) { desk.fetching == nil && !lib.isScanning }; spin(0.8) }
-            click(234, 330); spin(25) { !co.busy && !co.list.isEmpty }; spin(2)
-            check(desk.covers && co.list.contains { $0.before }, "COVERS shows covers, the discs opened before first: \(co.list.count)")
-            tap(131, 420); check(co.picked == co.list.first?.id, "a click picks one"); shot("covers")
-            let first = co.list[0]
+            click(200, 328); spin(25) { !co.busy && !co.list.isEmpty }; spin(2)
+            check(desk.covers && co.list.contains { $0.before }, "WHOLE ISSUES shows whole things, the discs opened before first: \(co.list.count)")
+            tap(131, 397); check(co.picked == co.list.first?.id, "a click picks one"); shot("covers")
+            guard let first = co.list.first else { print("no whole issues, stopping"); exit(1) }
             click(1195, 680); ready()
             check(desk.inside && !desk.covers && lib.opened == .archive(first.id) && !lib.items.isEmpty, "LOOK INSIDE opens the disc: \(lib.discTitle), \(lib.items.count) pictures"); shot("inside-disc")
-            click(90, 841); spin(1); check(desk.covers && !desk.inside, "GO BACK returns to the covers")
+            click(90, 841); spin(1); check(desk.covers && !desk.inside, "GO BACK returns to the whole issues")
             click(680, 260); spin(25) { !co.busy }; spin(1); check(co.list.isEmpty == false && dg.ticked.contains("zines"), "ticking ZINES brings zines: \(co.list.prefix(4).map(\.what))")
             if let z = co.list.firstIndex(where: { $0.kind == .pages }), z < 10 {
-                tap(131 + Double(z % 5) * 185, z < 5 ? 420 : 565); check(co.cover?.kind == .pages, "a zine is picked"); click(1195, 680); ready(); spin(3)
+                tap(131 + Double(z % 5) * 185, z < 5 ? 397 : 542); check(co.cover?.kind == .pages, "a zine is picked"); click(1195, 680); ready(); spin(3)
                 check(desk.large?.issue == true && win.attachedSheet != nil, "LOOK INSIDE shows all its pages")
                 desk.large = nil; spin(2) { win.attachedSheet == nil }; spin(0.4)
             } else { check(false, "no zine among the first ten") }
-            click(138, 330); check(!desk.covers, "PICTURES goes back to pictures")
+            click(84, 328); check(!desk.covers, "PICTURES goes back to pictures")
             dg.only(["clipart"]); spin(0.3)
-            click(250, 273); paste("https://archive.org/details/html-clipart-CD"); ready()
-            check(desk.inside && lib.opened == .archive("html-clipart-CD") && desk.link == nil && lib.searchText.isEmpty, "a pasted link opens at once")
-            click(250, 273); paste("https://archive.org/details/clipart-cornucopia"); ready()
+            click(250, 273); paste("https://archive.org/details/html-clipart-CD"); spin(1)
+            check(!desk.inside && desk.fetching == nil && desk.waiting(lib) && desk.link != nil, "a pasted link stays in the box and waits"); shot("link")
+            type("\r"); ready()
+            check(desk.inside && lib.opened == .archive("html-clipart-CD") && desk.link == "https://archive.org/details/html-clipart-CD" && !desk.waiting(lib) && lib.searchText.isEmpty, "the link opens with Return, and stays in the box")
+            click(250, 273); paste("https://archive.org/details/clipart-cornucopia"); type("\r"); ready()
             check(lib.remote?.sealed == true && desk.inside, "a packed disc says only its cover can be seen"); shot("sealed")
-            click(250, 273); paste("https://archive.org/details/html-clipart-CD"); ready()
+            click(250, 273); paste("https://archive.org/details/html-clipart-CD"); type("\r"); ready()
             // LOOK INSIDE by a picture
             if let p = lib.items.first(where: { $0.isLocal }) ?? lib.items.first {
                 check(desk.home(of: p, lib) == nil, "inside its disc a picture offers no LOOK INSIDE")
@@ -458,9 +463,10 @@ extension SelfTest {
                 check(desk.home(of: p, lib) == lib.discTitle, "outside it does: \(desk.home(of: p, lib) ?? "-")"); shot("picture-from-disc")
                 desk.lookInside(p, lib: lib); spin(1); check(desk.inside && lib.selection == p.id, "and shows the disc with the picture still picked"); lib.selection = nil
             }
+            click(900, 270); type("star"); spin(1.2); check(lib.searchText == "star" && desk.inside, "a word in the box on the right is looked for in here"); lib.searchText = ""; spin(0.5)
             click(250, 273); type("archive.org/details/zine"); check(desk.link == "archive.org/details/zine" && desk.fetching == nil && lib.searchText.isEmpty, "a typed one waits: \(desk.link ?? "-"), search “\(lib.searchText)”")
-            type("s\r"); ready(); check(desk.pile?.collections == ["zines"], "until Return, and a collection offers a pile"); shot("pile-from-link"); desk.pile = nil; spin(1)
-            click(250, 273); type("cat"); spin(1.2); check(lib.searchText == "cat" && desk.link == nil && desk.inside, "a word is still a word, looked for in here"); lib.searchText = ""
+            type("s\r"); ready(); check(desk.pile?.collections == ["zines"], "until Return, and a collection offers a pile"); shot("pile-from-link"); desk.pile = nil; spin(4) { win.attachedSheet == nil }; spin(1.5)
+            click(900, 270); type("cat"); spin(1.2); check(lib.searchText == "cat" && desk.inside, "also after a pile was offered: \(lib.searchText), \(desk.inside), \(win.attachedSheet != nil)"); lib.searchText = ""
             // Dropped from Finder
             let own = AssetStore.baseDirectory.appendingPathComponent("drop.svg")
             try? Data(##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><circle cx="30" cy="20" r="18" fill="#000"/></svg>"##.utf8).write(to: own)
@@ -468,6 +474,39 @@ extension SelfTest {
             check(lib.items.count == 1 && lib.selectedItem?.name == "DROP.SVG" && desk.inside, "a file dropped on the wall is there: \(how)"); shot("dropped")
             let link = drop("https://archive.org/details/html-clipart-CD", 400, 500, type: .URL); ready(); check(lib.opened == .archive("html-clipart-CD"), "a dropped link opens too: \(link)")
             click(90, 841); spin(10) { lib.items.count == 1 }; check(lib.items.count == 1, "GO BACK, and the file is there again")
+            for (k, v) in zip(keys, saved) { if let v { UserDefaults.standard.set(v, forKey: k) } else { UserDefaults.standard.removeObject(forKey: k) } }
+            print(bad == 0 ? "all fine" : "\(bad) FAILED"); exit(bad == 0 ? 0 : 1)
+        }
+        // A picture file from Finder: on the sheet, beside it, over PAGE in the corner, and over what is kept.
+        if ProcessInfo.processInfo.environment["PART"] == "filedrop" {
+            let png = AssetStore.baseDirectory.appendingPathComponent("My picture é.png")
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 60, pixelsHigh: 40, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            for x in 0..<60 { for y in 0..<40 { rep.setColor(x > 10 && x < 40 ? .black : .white, atX: x, y: y) } }
+            try? rep.representation(using: .png, properties: [:])?.write(to: png)
+            let finder = (png as NSURL).fileReferenceURL()?.absoluteString ?? "-"       // what Finder really hands over
+            desk.place = .page; spin(1)
+            for (n, x, y) in [("on the sheet", 720.0, 450.0), ("beside the sheet", 420.0, 300.0), ("on a tool", 180.0, 500.0), ("over what is kept", 700.0, 841.0), ("on PAGE in the corner", 1370.0, 55.0)] {
+                for (k, u) in [("path", png.absoluteString), ("Finder", finder)] {
+                    let was = studio.comp.layers.count; lib.errorMessage = nil
+                    let how = drop(u, x, y, type: .fileURL); spin(2) { studio.comp.layers.count > was }
+                    check(studio.comp.layers.count == was + 1, "a file dropped \(n) (\(k)): \(how) \(lib.errorMessage ?? "")")
+                }
+            }
+            shot("filedrop")
+            let wmf = AssetStore.baseDirectory.appendingPathComponent("old.wmf")
+            if let old = lib.items.first(where: { $0.format.rawValue.lowercased() == "wmf" }), (try? old.loadData().write(to: wmf)) != nil {
+                let was = studio.comp.layers.count; lib.errorMessage = nil
+                let how = drop(wmf.absoluteString, 720, 450, type: .fileURL); spin(2) { studio.comp.layers.count > was }
+                check(studio.comp.layers.count == was + 1, "an old WMF dropped on the sheet: \(how) \(lib.errorMessage ?? "")")
+            } else { check(false, "no WMF on the test disc") }
+            desk.place = .find; spin(1)
+            let was = studio.comp.layers.count, how = drop(finder, 1370, 55, type: .fileURL); spin(2) { studio.comp.layers.count > was }
+            check(desk.place == .page && studio.comp.layers.count == was + 1, "from FIND, a file let go on PAGE goes on the page: \(how)")
+            desk.place = .find; spin(1)
+            let folder = AssetStore.baseDirectory.appendingPathComponent("My folder", isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true); for n in 1...3 { try? FileManager.default.copyItem(at: png, to: folder.appendingPathComponent("p\(n).png")) }
+            let into = drop(folder.absoluteString, 400, 500, type: .fileURL); spin(8) { lib.items.count == 3 && !lib.isScanning }
+            check(desk.inside && lib.items.count == 3, "a folder dropped on the wall opens: \(into), \(lib.items.count)")
             for (k, v) in zip(keys, saved) { if let v { UserDefaults.standard.set(v, forKey: k) } else { UserDefaults.standard.removeObject(forKey: k) } }
             print(bad == 0 ? "all fine" : "\(bad) FAILED"); exit(bad == 0 ? 0 : 1)
         }
@@ -524,8 +563,12 @@ extension SelfTest {
         click(282, 292); check(kept.words.map(\.text) == ["Rabbit"], "clicking CIRCLE keeps the word")
         click(300, 335); type("x"); check(store.current(.nouns)?.word(0) == "Rabbit" && (store.current(.nouns)?.word(1) ?? "").contains("x"), "a click at the edge of a box writes in it: \(store.current(.nouns)?.word(1) ?? "-")")
         click(660, 290); check(desk.place == .find && lib.searchText == "Rabbit", "FIND RABBIT opens FIND with the word searched")
+        // A word from THINK is looked for everywhere, so the disc is out. It goes back in for the rest, with the piles in sight.
+        check(!desk.inside, "and it looks everywhere, not only in the last disc")
+        lib.open(URL(fileURLWithPath: disc)); spin(20) { !lib.items.isEmpty && !lib.isScanning && !lib.isAnalyzing && (!lib.meaningInstalled || lib.meaningReady) }
+        desk.inside = false; lib.searchText = "Rabbit"
         spin(5) { lib.filtered.count < 400 && !lib.filtered.isEmpty }; spin(1)
-        click(130, 390); check(lib.selection != nil && lib.selection == lib.filtered.filter { !lib.onlyMaybe($0) }.min { ($0.byteSize ?? 0) < ($1.byteSize ?? 0) }?.id, "clicking a picture shows it close")
+        click(130, 367); check(lib.selection != nil && lib.selection == lib.filtered.filter { !lib.onlyMaybe($0) }.min { ($0.byteSize ?? 0) < ($1.byteSize ?? 0) }?.id, "clicking a picture shows it close")
         type("k"); spin(3) { !kept.items.isEmpty }; check(kept.items.count == 1, "K keeps it")
         spin(1); shot("find")
         func space(_ w: NSWindow) {
@@ -545,13 +588,13 @@ extension SelfTest {
         }
         click(892, 260); check(dg.ticked == ["clipart", "comics"], "clicking COMICS ticks it: \(dg.ticked.sorted())")
         click(892, 260); check(dg.ticked == ["clipart"], "and clears it")
-        click(846, 295); spin(1); check(win.attachedSheet != nil, "+ YOUR OWN PILE opens")
+        click(824, 293); spin(1); check(win.attachedSheet != nil, "+ NEW PILE opens")
         esc(); check(win.attachedSheet == nil, "and Esc puts it away")
         let was = lib.selection
         let zine = PageRef(issue: "pyongyang_times_2021.08.21", doc: "pyongyang_times_2021.08.21", leaf: 2, title: "Pyongyang Times", year: nil, cut: nil)
         if zine.preview() != nil {
             lib.selection = dg.add(zine).id; spin(3)
-            click(1048, 670); spin(1); check(win.attachedSheet != nil, "CUT A PIECE opens the page big"); shot("before-cut")
+            click(1250, 700); spin(1); check(win.attachedSheet != nil, "CUT A PIECE opens the page big"); shot("before-cut")
             esc(); check(win.attachedSheet == nil, "Esc puts it away")
             // The cutting itself, in a window of its own: sheets of an inactive app don't take clicks.
             var cut: PageRef.Cut?, times = 0
@@ -572,7 +615,7 @@ extension SelfTest {
             w2.orderOut(nil)
         } else { print("  skip   cutting a piece (offline)") }
         lib.selection = was; spin(1)
-        click(1292, 619); spin(3) { !studio.comp.isEmpty }; check(studio.comp.layers.count == 1, "PUT ON PAGE puts it there")
+        click(1292, 657); spin(3) { !studio.comp.isEmpty }; check(studio.comp.layers.count == 1, "PUT ON PAGE puts it there")
         click(1370, 55); check(desk.place == .page, "PAGE in the corner opens the page")
         tap(374, 841); check(studio.comp.slogans == ["Rabbit"] && studio.primary?.text == "Rabbit", "a kept word goes on the page")
         click(200, 298); type("Lucky bite\r"); check(studio.comp.slogans == ["Rabbit", "Lucky bite"], "a second slogan goes on the page: \(studio.comp.slogans)")

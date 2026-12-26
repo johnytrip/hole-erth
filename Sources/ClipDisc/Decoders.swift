@@ -3,11 +3,13 @@ import CoreGraphics
 import ImageIO
 import AppKit
 import PDFKit
+import UniformTypeIdentifiers
 
 enum ImageFormat: String, CaseIterable, Identifiable, Codable {
     case gif = "GIF", pcx = "PCX", bmp = "BMP", ico = "ICO", jpeg = "JPEG", png = "PNG"
     case tiff = "TIFF", tga = "TGA", fli = "FLI", flc = "FLC", wmf = "WMF", eps = "EPS"
     case pdf = "PDF", psd = "PSD", svg = "SVG", webp = "WEBP", heic = "HEIC"
+    case other = "PICTURE"      // anything else macOS can open: AVIF, JPEG 2000, camera files, icons
     var id: String { rawValue }
     var isVector: Bool { [.wmf, .eps, .pdf, .svg].contains(self) }
     var isAnimationFormat: Bool { self == .fli || self == .flc }
@@ -41,12 +43,20 @@ enum ImageFormat: String, CaseIterable, Identifiable, Codable {
     static let candidateExtensions: Set<String> =
         ["gif", "pcx", "bmp", "dib", "rle", "ico", "jpg", "jpeg", "png", "tif", "tiff", "tga", "fli", "flc", "wmf", "eps", "epsf", "epi", "psd", "svg", "webp", "heic", "heif"]
     /// On this Mac PDFs too, page by page. On archive.org they are mostly manuals and copies of scans.
-    static let localExtensions = candidateExtensions.union(["pdf"])
+    static let localExtensions = candidateExtensions.union(["pdf"]).union(more)
+    /// Only for your own files.
+    static let more: Set<String> = Set((CGImageSourceCopyTypeIdentifiers() as? [String] ?? []).compactMap { UTType($0) }.filter { $0.conforms(to: .image) }.flatMap { $0.tags[.filenameExtension] ?? [] }.map { $0.lowercased() })
+        .subtracting(candidateExtensions).subtracting(["pdf", "ai", "cur"])
     /// Formats whose size can't be read from the first few bytes.
     static let readWhole: Set<String> = ["pdf", "psd", "svg", "webp", "heic", "heif"]
 
     /// Identifies the format from file contents (extensions on these discs are unreliable).
     static func sniff(_ d: Data, ext: String) -> ImageFormat? {
+        if let f = known(d, ext: ext) { return f }
+        guard more.contains(ext), let s = CGImageSourceCreateWithData(d as CFData, nil), CGImageSourceGetCount(s) > 0 else { return nil }
+        return .other
+    }
+    private static func known(_ d: Data, ext: String) -> ImageFormat? {
         guard d.count >= 16 else { return nil }
         let b = [UInt8](d.prefix(16))
         if b[0] == 0x47, b[1] == 0x49, b[2] == 0x46, b[3] == 0x38 { return .gif }
@@ -113,7 +123,7 @@ enum ImageDecoder {
                 colors = depth >= 24 ? 1 << 24 : 1 << min(depth, 24)
             }
             // ICO files hold several sizes of one icon, not animation frames; the others here are shown as one picture.
-            let one = [.ico, .psd, .webp, .heic].contains(format), turned = (props[kCGImagePropertyOrientation] as? Int ?? 1) > 4
+            let one = [.ico, .psd, .webp, .heic, .other].contains(format), turned = (props[kCGImagePropertyOrientation] as? Int ?? 1) > 4
             return ImageInfo(width: turned ? h : w, height: turned ? w : h, colors: colors, frames: one ? 1 : max(1, CGImageSourceGetCount(src)))
         }
     }

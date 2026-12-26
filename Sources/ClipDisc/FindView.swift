@@ -1,7 +1,8 @@
 import SwiftUI
 import AppKit
 
-// FIND: one search box, the piles it digs in, a wall of pictures or covers, and a close look at one of them.
+// FIND: every thing has one home, and its buttons live there. The search, the wall, one picture, one disc.
+// The search and the wall are here, the picture’s card at the end, the disc’s card in DiscCard.swift.
 
 struct FindView: View {
     @EnvironmentObject var lib: Library
@@ -13,34 +14,32 @@ struct FindView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SheetHead(title: "FIND", steps: [("Write a word,", "or paste a link."), ("Tick where", "to look."), ("Keep what", "grabs you.")]) {
+            SheetHead(title: "FIND", steps: desk.inside ? [("You are inside", lib.placeWord.replacingOccurrences(of: "this ", with: "one ") + "."), ("Look around,", "or write a word."), ("Keep what", "grabs you.")]
+                      : [("Write a word,", "or paste a link."), ("Tick where", "to look."), ("Keep what", "grabs you.")]) {
                 Text("As long as you like").ink(16.5, bold: true)
             }
             HStack(alignment: .center, spacing: 30 * k) {
                 SearchBox().frame(width: 560 * k)
-                PileTicks(edit: { desk.pile = $0 }).frame(maxWidth: .infinity, alignment: .leading)
+                if desk.inside { WordBox() }        // the piles aren't searched in here, so they aren't shown either
+                else { PileTicks(edit: { desk.pile = $0 }).frame(maxWidth: .infinity, alignment: .leading) }
             }
-            .frame(height: 64 * k).padding(.top, 26 * k)
+            .frame(height: 64 * k).padding(.top, 22 * k)
             HStack(spacing: 24 * k) {
-                Show()
-                if desk.covers { CoverLine() } else { FoundLine() }
+                WallLine().frame(maxWidth: .infinity, alignment: .leading)
+                if desk.inside { CardSwitch().frame(width: 408 * k, alignment: .leading) }
             }
-            .frame(height: 26 * k).padding(.top, 11 * k)
+            .frame(height: 26 * k).padding(.top, 13 * k)
             HStack(alignment: .top, spacing: 24 * k) {
-                VStack(alignment: .leading, spacing: 8 * k) {
-                    if desk.covers { CoverWall() }
-                    else if lib.rootURL == nil && !lib.isScanning && digger.usesDisc && digger.digging.isEmpty { NoDisc() }
-                    else { Wall(openLarge: { desk.large = Big(item: $0) }) }
-                    ImportLine()
-                }
+                Group { if desk.covers { CoverWall() } else { Wall(openLarge: { desk.large = Big(item: $0) }) } }
                 Group {
-                    if let item = lib.selectedItem { CloseLook(item: item, openLarge: { desk.large = Big(item: item) }, openIssue: { desk.large = Big(item: item, issue: true) }) }
+                    if let item = lib.selectedItem, !(desk.inside && desk.about) { CloseLook(item: item, openLarge: { desk.large = Big(item: item) }, openIssue: { desk.large = Big(item: item, issue: true) }) }
+                    else if desk.inside { DiscCard() }
                     else if !desk.covers { LookHint() }
                     else if let c = covers.cover { CoverLook(cover: c).id(c.id) } else { CoverHint() }
                 }
                 .frame(width: 408 * k)
             }
-            .padding(.top, 7 * k)
+            .padding(.top, 9 * k)
         }
         .sheet(item: $desk.large) { b in LargeViewer(item: b.item, issue: b.issue, new: b.new) { i in if let p = i.page { lib.selection = digger.add(p).id } } }
         .background(Keys { key in
@@ -52,58 +51,55 @@ struct FindView: View {
         .onChange(of: lib.remote?.identifier) { _, d in digger.openDisc = d }
         .onChange(of: lib.searchText) { _, _ in look() }
         .onChange(of: desk.covers) { _, on in if on { lib.selection = nil }; look(0) }
-        .onChange(of: desk.inside) { _, _ in look(0) }
+        .onChange(of: desk.inside) { _, _ in desk.about = false; look(0) }
+        .onChange(of: lib.selection) { _, i in if i != nil { desk.about = false } }       // the card is about what you clicked last
         .task(id: "\(lib.remote?.identifier ?? "") \(lib.isScanning) \(digger.usesDisc && (desk.inside || !lib.searchText.isEmpty || lib.similarTo != nil))") {
             if digger.usesDisc && (desk.inside || !lib.searchText.isEmpty || lib.similarTo != nil) { lib.lookThrough() }
         }
-        .onChange(of: digger.ticked) { _, _ in if desk.inside { desk.inside = false } else if desk.covers { look() } }       // a tick means: look there
+        .onChange(of: lib.exploreWords) { _, _ in look(0) }
+        .onChange(of: lib.opened) { _, o in         // it couldn't be opened after all; the link stays, to look at or try again
+            if o == nil && desk.inside { let l = desk.link; desk.goOut(lib); desk.link = l }
+        }
+        .onChange(of: digger.ticked) { _, _ in if desk.inside { desk.goOut(lib) } else if desk.covers { look() } }       // a tick means: look there
     }
 
     private func look(_ delay: Double? = nil) {
+        if lib.similarTo != nil, !desk.covers {
+            guard let w = lib.exploreWords else { return }      // still working out what the picture shows
+            if w.isEmpty { digger.rest() } else { digger.look(w, delay: 0, near: lib.exploreMode == .looksLike ? lib.exploreVector : nil) }
+            return
+        }
         let w = Digger.words(in: lib.searchText)
         digger.look(w, delay: delay ?? 0.9)
         if desk.covers { covers.look(digger.piles.filter { digger.ticked.contains($0.id) }, w, delay: delay ?? 0.7) }
     }
 }
 
-/// Single pictures, or whole things.
-struct Show: View {
+/// Over the card: the picture you clicked, or the disc you are in.
+struct CardSwitch: View {
+    @EnvironmentObject var lib: Library
     @EnvironmentObject var desk: Desk
     @Environment(\.k) private var k
     var body: some View {
+        let picture = lib.selectedItem != nil && !desk.about
         HStack(spacing: 16 * k) {
-            Text("SHOW").ink(14.5, bold: true)
-            WordButton("PICTURES", on: !desk.covers) { desk.covers = false }.help("⌘4")
-            WordButton("COVERS", on: desk.covers) { desk.covers = true }.help("Whole discs, zines and catalogues (⌘5)")
+            WordButton("PICTURE", on: picture) { desk.about = false }.disabled(lib.selectedItem == nil).help("The picture you clicked")
+            WordButton(lib.placeName, on: !picture) { desk.about = true }.help("Everything about \(lib.placeWord)")
         }
         .fixedSize()
     }
 }
 
-/// Beside SHOW while the covers are on the wall.
-struct CoverLine: View {
-    @EnvironmentObject var lib: Library
-    @EnvironmentObject var desk: Desk
-    @Environment(\.k) private var k
-    @ObservedObject private var covers = Covers.shared
-    @ObservedObject private var digger = Digger.shared
-    var body: some View {
-        HStack(spacing: 16 * k) {
-            Text(desk.fetching ?? lib.downloading.map { "Downloading the disc: \(Int($0 * 100))%" } ?? "Whole discs, zines and catalogues. Click one to look inside.").ink(14.5).monospacedDigit().lineLimit(1)
-            Spacer(minLength: 0)
-            if lib.searchText.isEmpty { WordButton("SHUFFLE") { covers.look(digger.piles.filter { digger.ticked.contains($0.id) }, [], delay: 0, again: true) }.fixedSize().help("Other covers") }
-        }
-    }
-}
-
 /// The piles to dig in, as boxes to tick.
 struct PileTicks: View {
+    @EnvironmentObject var lib: Library
+    @EnvironmentObject var desk: Desk
     @Environment(\.k) private var k
     @ObservedObject private var digger = Digger.shared
     let edit: (Pile) -> Void
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            FlowLayout(spacing: 15 * k) {
+            FlowLayout(spacing: 15 * k, lastRight: true) {
                 ForEach(digger.piles) { p in
                     TickBox(title: p.name, isOn: Binding(get: { digger.ticked.contains(p.id) }, set: { digger.tick(p, $0) }), size: 14.5)
                         .padding(.trailing, 14 * k)
@@ -117,99 +113,112 @@ struct PileTicks: View {
                             }
                         }
                 }
-                WordButton("+ YOUR OWN PILE") { edit(Pile(name: "")) }.help("Say where to dig, and give it a name")
+                WordButton("+ NEW PILE") { edit(Pile(name: "")) }.help("Say where to dig, and give it a name")
+                WordButton("IMPORT YOUR OWN") { desk.bring(lib.choose(), lib: lib) }.help("A disc, a folder or files. Or drop them anywhere in this window. (⌘O)")
             }
             .padding(.top, 9 * k).padding(.leading, 3 * k)      // room for the ticks, which go over the edge of their boxes
         }
     }
     private func help(_ p: Pile) -> String {
-        if p.id == Pile.clipArt.id { return "The disc you have open. With a word: every clip art disc on archive.org too." }
+        if p.id == Pile.clipArt.id { return "Every clip art disc on archive.org." }
         return "On archive.org: " + (p.collections + p.subjects).joined(separator: ", ") + (digger.own.contains(p) ? ". Right-click to change it." : "")
     }
 }
 
-/// Over the wall: how much was found, ways to narrow or follow the search, and what the digging is up to.
-struct FoundLine: View {
+/// Over the wall: one sentence that says how many pictures there are, and from where.
+struct WallLine: View {
     @EnvironmentObject var lib: Library
     @EnvironmentObject var desk: Desk
     @Environment(\.k) private var k
     @ObservedObject private var digger = Digger.shared
 
     var body: some View {
-        HStack(spacing: 20 * k) {
-            ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 16 * k) { if desk.inside { place }; ways } }
-            if let f = desk.fetching { Text(f).ink(14.5).fixedSize() }
-            if digger.usesDisc, let l = lib.looking { Text(l).ink(14.5).monospacedDigit().fixedSize() }
-            if let d = digging { Text(d).ink(14.5).monospacedDigit().fixedSize() }
-            if blank { WordButton("SHUFFLE") { if digger.usesDisc { lib.reshuffle() }; digger.look([], delay: 0, again: true) }.fixedSize().help("Other pictures") }
-        }
-    }
-
-    /// What you are inside of, and the way out.
-    @ViewBuilder private var place: some View {
-        Text("INSIDE").ink(14.5, bold: true)
-        Text(lib.discTitle.count > 34 ? lib.discTitle.prefix(33) + "…" : lib.discTitle).ink(14.5).help(lib.discTitle)
-        WordButton("OUT AGAIN") { desk.inside = false }.help("Back to everything you ticked")
-        if let r = lib.remote {
-            if r.sealed { Text("It is packed, only the cover shows.").ink(14.5) }
-            WordButton("SAVE IT ON THIS MAC") { lib.keepOffline() }.disabled(lib.downloading != nil)
-            WordButton("SEE ITS PAGE") { NSWorkspace.shared.open(r.pageURL) }.help("On archive.org")
-        }
-    }
-
-    private var blank: Bool { lib.searchText.isEmpty && lib.similarTo == nil }
-    private var digging: String? {
-        guard lib.similarTo == nil, !digger.digging.isEmpty else { return nil }
-        if let n = digger.note { return n }
-        guard digger.working else { return nil }
-        if digger.titlesOnly { return "Digging by title only: archive.org can’t look inside issues right now" }
-        if digger.opened > 0 { return "Digging. \(digger.opened) \(digger.opened == 1 ? "disc" : "discs") opened" }
-        return digger.finds.isEmpty ? (blank ? "Digging. The first ones take about ten seconds." : "Digging for pictures that show it") : "Digging"
-    }
-    private var count: String {
-        let d = digger.usesDisc ? lib.filtered.count : 0, s = digger.finds.count
-        let a = "\(d) \(d == 1 ? "picture" : "pictures")", b = "\(s) from archive.org"
-        if digger.digging.isEmpty { return a }
-        return digger.usesDisc && lib.rootURL != nil ? "\(a) on the disc, \(b)" : b
-    }
-
-    @ViewBuilder private var ways: some View {
-        let concepts = lib.searchText.isEmpty ? [] : (lib.meaningQuery?.concepts ?? [])
-        if let s = lib.similarTo, let i = lib.itemsByID[s] {
-            Text("\(lib.exploreMode.title.uppercased()): \(i.baseName)").ink(14.5, bold: true)
-            if lib.exploreMode == .oppositeOf { ForEach(lib.opposite(i), id: \.self) { w in WordButton(w) { lib.similarTo = nil; lib.searchText = w }.help("Search for “\(w)”") } }
-            WordButton("BACK") { lib.similarTo = nil }
-        } else if digger.usesDisc, let busy = status {
-            Text(busy).ink(14.5)
-        } else if concepts.count > 1 && digger.usesDisc {
-            WordButton("ALL OF IT", on: lib.meaningFocus == nil) { lib.meaningFocus = nil }
-            ForEach(Array(concepts.enumerated()), id: \.offset) { n, c in
-                WordButton(c.label.uppercased(), on: lib.meaningFocus == n) { lib.meaningFocus = lib.meaningFocus == n ? nil : n }
-            }
-            Text(count).ink(14.5)
-        } else {
-            Text(count).ink(14.5)
-            if digger.usesDisc {
-                if lib.meaningReady {
-                    ForEach(lib.wordChips, id: \.0) { w, _ in
-                        let on = lib.searchText.lowercased() == w
-                        WordButton(w, on: on) { lib.searchText = on ? "" : w }
-                    }
-                } else {
-                    if !lib.meaningInstalled { WordButton("TURN ON SEARCH BY MEANING") { lib.offerMeaningInstall() }.disabled(lib.meaningInstall != nil) }
-                    ForEach(lib.categoryCounts, id: \.0) { c, _ in WordButton(c, on: lib.categories.contains(c)) { toggle(c, in: &lib.categories) } }
+        let says = says
+        HStack(spacing: 16 * k) {
+            if !desk.inside {
+                Group {
+                    WordButton("PICTURES", on: !desk.covers) { desk.show(covers: false, lib) }.help("⌘4")
+                    WordButton("WHOLE ISSUES", on: desk.covers) { desk.show(covers: true, lib) }.help("Finds whole discs, zines and magazines to look inside of (⌘5)")
                 }
+                .fixedSize()
+            }
+            Text(says).ink(14.5).monospacedDigit().lineLimit(1).help(says)
+            if parts.count > 1 {
+                HStack(spacing: 12 * k) {
+                    WordButton("ALL OF IT", on: lib.meaningFocus == nil) { lib.meaningFocus = nil }
+                    ForEach(Array(parts.enumerated()), id: \.offset) { n, c in
+                        WordButton(c.uppercased(), on: lib.meaningFocus == n) { lib.meaningFocus = lib.meaningFocus == n ? nil : n }
+                    }
+                }
+                .fixedSize()
             }
         }
     }
 
-    private var status: String? {
-        if let p = lib.meaningInstall { return "Downloading search by meaning: \(Int(p * 100))%" }
-        if let p = lib.downloading { return "Downloading the disc: \(Int(p * 100))%" }
-        if lib.isScanning { return lib.status }
-        if let n = lib.remoteNote { return n }
-        if lib.isAnalyzing { return "Looking at the pictures: \(Int(lib.analysisProgress * 100))%. You can search already." }
-        return nil
+    /// Two things looked for at once can be seen one by one.
+    private var parts: [String] {
+        guard !lib.searchText.isEmpty, lib.similarTo == nil, !desk.covers, digger.usesDisc || lib.rootURL == nil else { return [] }
+        return lib.rootURL == nil ? (digger.words.map { $0.count > 1 ? $0 : [] } ?? []) : (lib.meaningQuery?.concepts.map(\.label) ?? [])
+    }
+
+    private var says: String {
+        if let f = desk.fetching { return f + "…" }
+        if desk.waiting(lib) { return "A link. Click OPEN IT or press Return to see what is in it." }
+        if let p = lib.downloading { return "Downloading the disc: \(Int(p * 100))%." }
+        return desk.inside ? inside : outside
+    }
+
+    private func pictures(_ n: Int) -> String { n == 1 ? "1 picture" : "\(n.formatted()) pictures" }
+    private var typed: String { lib.searchText.trimmingCharacters(in: .whitespaces) }
+
+    private var inside: String {
+        if lib.isScanning { return "Reading the list of what is on it." }
+        if lib.remote?.sealed == true { return "This disc is packed, so only its cover shows. Save it on this Mac to see the rest." }
+        let all = lib.items.count, n = lib.filtered.count, place = (lib.placeWord == "this disc" ? "on " : "in ") + lib.discTitle
+        var s: String
+        if lib.similarTo != nil, lib.exploreWords == nil { return "Looking at the picture." }
+        if lib.similarTo != nil { s = "\(n.formatted()) of the \(pictures(all)) \(place), the \(lib.exploreMode == .looksLike ? "closest" : "most opposite") first." }
+        else if n == all || typed.isEmpty && lib.categories.isEmpty && lib.sidebar == .all { s = "\(pictures(n)) \(place)." }
+        else { s = "\(n.formatted()) of the \(pictures(all)) \(place)." }
+        if let p = lib.meaningInstall { s += " Downloading search by meaning: \(Int(p * 100))%." }
+        else if let r = lib.remoteNote { s += " " + r }
+        else if let l = lib.looking { s += " " + l + "." }
+        else if lib.isAnalyzing { s += " Looking at the pictures: \(Int(lib.analysisProgress * 100))%." }
+        return s
+    }
+
+    private var outside: String {
+        let names = digger.piles.filter { digger.ticked.contains($0.id) }.map(\.name), n = names.count
+        guard n > 0 else { return "Tick at least one pile. That is where it searches." }
+        let from = n > 3 ? "\(n) piles on archive.org" : n > 1 ? names.dropLast().joined(separator: ", ") + " and " + names.last! : names[0]
+        if desk.covers { return "Whole discs, zines and magazines " + (typed.isEmpty ? "" : "about “\(typed)” ") + "from \(from)." }
+        if lib.similarTo != nil, lib.exploreWords == nil { return "Looking at the picture." }
+        let found = digger.finds.count + (digger.usesDisc ? lib.filtered.count : 0)
+        if let note = digger.note { return found == 0 ? note : "\(pictures(found)) from \(from). \(note)" }
+        let more = !digger.working ? "" : digger.titlesOnly ? " Digging by title only, archive.org can’t look inside issues right now."
+            : digger.opened > 0 ? " Still digging, \(digger.opened) \(digger.opened == 1 ? "disc" : "discs") opened." : " Still digging."
+        if found == 0 { return digger.working || digger.busy ? "Digging in \(from). The first ones take about ten seconds." : "Nothing found in \(from)." }
+        let of: String
+        if lib.similarTo == nil { of = typed.isEmpty ? "" : " of “\(typed)”" }
+        else if lib.exploreMode == .looksLike { of = " that look like it" }
+        else { let w = lib.exploreWords ?? []; of = w.isEmpty ? " of the opposite" : " of the opposite: " + w.prefix(3).joined(separator: ", ") + "," }
+        return pictures(found) + of + " from \(from)." + more
+    }
+}
+
+/// In the search box while LOOKS LIKE or OPPOSITE OF is on: what the pictures are compared with.
+private struct LikeThis: View {
+    @EnvironmentObject var lib: Library
+    @Environment(\.k) private var k
+    let item: ClipItem
+    var body: some View {
+        HStack(spacing: 13 * k) {
+            Thumb(item: item, trim: true).frame(width: 74 * k, height: 40 * k)
+            Text("\(lib.exploreMode.title.lowercased()) \(item.baseName)").ink(28, bold: true).lineLimit(1).minimumScaleFactor(0.6).truncationMode(.tail)
+            Spacer(minLength: 0)
+            WordButton("CLEAR", size: 13) { lib.similarTo = nil; lib.searchText = "" }.fixedSize()
+        }
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -217,113 +226,110 @@ struct SearchBox: View {
     @EnvironmentObject var lib: Library
     @EnvironmentObject var desk: Desk
     @Environment(\.k) private var k
-    @ObservedObject private var kept = KeptStore.shared
     @FocusState private var focused: Bool
 
-    /// Words go to the search. A link stays here: pasted, it opens at once; typed, with Return.
+    /// Words go to the search. A link stays here and waits for OPEN IT or Return. Inside of something, this says what that is.
     private var text: Binding<String> {
-        Binding(get: { desk.link ?? lib.searchText }, set: { new in
-            let old = desk.link ?? lib.searchText
-            guard new != old else { return }
+        Binding(get: {
+            guard let l = desk.link else { return desk.inside ? lib.discTitle : lib.searchText }
+            return desk.waiting(lib) ? l : l.replacingOccurrences(of: #"^https?://(www\.)?"#, with: "", options: .regularExpression)     // once it is open, the short way to write it
+        }, set: { new in
+            guard new != text.wrappedValue else { return }
+            if desk.inside { desk.link = new; return }
             guard ArchiveOrg.looksLikeLink(new) else { desk.link = nil; lib.searchText = new; return }
-            if desk.link == nil, !lib.searchText.isEmpty, new.hasPrefix(lib.searchText) { lib.searchText = "" }     // its first letters weren't a word
+            if desk.link == nil, !lib.searchText.isEmpty { lib.searchText = "" }     // its first letters weren't a word
             desk.link = new
-            let pasted = new.count > old.count + 1 || new.count == old.count && zip(new, old).filter { $0 != $1 }.count > 1
-            if pasted, ArchiveOrg.link(new) != nil { open() }
         })
     }
-    private func open() { if let l = desk.link { focused = false; desk.lookInside(l, lib: lib) } }
+    private func enter() {
+        focused = false
+        if desk.waiting(lib), let l = desk.link { desk.lookInside(l, lib: lib); return }
+        if desk.inside {        // words in here instead of a link: out, and look for them everywhere
+            let w = (desk.link ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !ArchiveOrg.looksLikeLink(w), desk.link != nil else { return }
+            desk.goOut(lib); lib.searchText = w
+        } else { Digger.shared.look(Digger.words(in: lib.searchText), delay: 0) }
+    }
 
     var body: some View {
-        let word = lib.searchText.trimmingCharacters(in: .whitespaces)
         HStack(spacing: 14 * k) {
-            TextField("", text: text, prompt: Text("rabbit, secret, any archive.org link").foregroundStyle(Ink.faint))
-                .textFieldStyle(.plain).ink(desk.link == nil ? 28 : 18, bold: true).focused($focused)
-                .onSubmit {
-                    if desk.link != nil { open(); return }
-                    focused = false; Digger.shared.look(Digger.words(in: lib.searchText), delay: 0)
-                }
-            if desk.link != nil {
-                WordButton("LOOK INSIDE", size: 13) { open() }.disabled(desk.fetching != nil)
-                WordButton("CLEAR", size: 13) { desk.link = nil }
-            } else if !word.isEmpty {
-                if !kept.isKept(word: word) { WordButton("KEEP WORD", size: 13) { kept.keep(word: word, from: "FIND") }.help("Put these words in Kept") }
-                WordButton("CLEAR", size: 13) { lib.searchText = "" }
+            if !desk.inside, desk.link == nil, !desk.covers, lib.similarTo != nil, let i = lib.exploreRef { LikeThis(item: i) } else { field }
+        }
+        .modifier(BoxLook()).onTapGesture { focused = true }
+        .onChange(of: focused) { _, now in
+            // A click picks up the whole link, as in Safari, so the next one replaces it.
+            guard now, desk.inside || desk.link != nil else { return }
+            Task {
+                try? await Task.sleep(for: .seconds(0.12))
+                guard focused else { return }
+                (NSApp.windows.first { $0.isKeyWindow }?.firstResponder as? NSTextView)?.selectAll(nil)
             }
         }
-        .padding(.horizontal, 20 * k)
-        .frame(maxHeight: .infinity)
-        .background(Color.white)
-        .inkFrame(8)
-        .contentShape(Rectangle()).onTapGesture { focused = true }
-        .onReceive(NotificationCenter.default.publisher(for: .focusSearch)) { _ in focused = true }
+        .onReceive(NotificationCenter.default.publisher(for: .focusSearch)) { _ in
+            guard !desk.inside else { return }
+            lib.similarTo = nil
+            DispatchQueue.main.async { focused = true }
+        }
+    }
+
+    @ViewBuilder private var field: some View {
+            TextField("", text: text, prompt: Text("rabbit, secret, any archive.org link").foregroundStyle(Ink.faint))
+                .textFieldStyle(.plain).ink(desk.link == nil && !desk.inside ? 28 : 18, bold: true).focused($focused)
+                .onSubmit { enter() }
+            if desk.waiting(lib) {
+                if desk.fetching == nil { SolidButton(title: "OPEN IT", size: 15, height: 34, fill: false) { enter() }.fixedSize() } else { Digging().scaleEffect(0.5).frame(width: 40 * k, height: 34 * k) }
+                WordButton("CLEAR", size: 13) { desk.link = desk.inside ? "" : nil }
+            } else if desk.inside {
+                WordButton(lib.wayOut.uppercased(), size: 14.5) { desk.goOut(lib) }.fixedSize().help("Out of \(lib.placeWord), back to the piles")
+            } else { WordTools() }
     }
 }
-extension Notification.Name { static let focusSearch = Notification.Name("clipdisc.focusSearch") }
 
-/// Under the wall: bringing in your own, and what is open behind CLIP ART.
-struct ImportLine: View {
+/// Inside of something: the word to look for in there.
+struct WordBox: View {
     @EnvironmentObject var lib: Library
     @EnvironmentObject var desk: Desk
     @Environment(\.k) private var k
-    @ObservedObject private var digger = Digger.shared
-
-    /// The disc's clip art folder, when it has other things too.
-    private var clipArea: String? {
-        guard lib.areas.count > 1 else { return nil }
-        return lib.areas.first { ($0.id + " " + ($0.description ?? "")).uppercased().contains("CLIP") }?.id
-    }
-
+    @FocusState private var focused: Bool
     var body: some View {
-        HStack(spacing: 16 * k) {
-            Text("GOT YOUR OWN?").ink(13, bold: true)
-            WordButton("IMPORT A DISC", size: 13) { bring(.disc) }.help("A CD in the drive, or a disc image")
-            WordButton("A FOLDER", size: 13) { bring(.folder) }
-            WordButton("A FILE", size: 13) { bring(.file) }.help("Pictures, PDFs, Photoshop files, ZIPs")
-            Text("Or drop it anywhere.").ink(13)
-            Spacer(minLength: 0)
-            if !desk.covers, digger.usesDisc, lib.rootURL != nil {
-                if let a = clipArea {
-                    TickBox(title: "ITS CLIP ART FOLDER ONLY", isOn: Binding(get: { lib.sidebar == .area(a) }, set: { lib.sidebar = $0 ? .area(a) : .all }), size: 12).fixedSize()
-                }
-                if !desk.inside { WordButton(lib.discTitle.count > 22 ? lib.discTitle.prefix(21).trimmingCharacters(in: .whitespaces) + "…" : lib.discTitle, size: 12) { desk.inside = true }.help("Look only inside “\(lib.discTitle)”") }
+        HStack(spacing: 14 * k) {
+            if lib.similarTo != nil, let i = lib.exploreRef { LikeThis(item: i) } else {
+            TextField("", text: Binding(get: { lib.searchText }, set: { if ArchiveOrg.looksLikeLink($0) { desk.link = $0; lib.searchText = "" } else { lib.searchText = $0 } }),
+                      prompt: Text("a word to find \(lib.placeWord == "this disc" ? "on" : "in") \(lib.placeWord)").foregroundStyle(Ink.faint))
+                .textFieldStyle(.plain).ink(28, bold: true).focused($focused).onSubmit { focused = false }
+            WordTools()
             }
         }
-        .lineLimit(1).fixedSize(horizontal: false, vertical: true)
-        .padding(.top, 5 * k)
-        .frame(height: 27 * k)
+        .modifier(BoxLook()).onTapGesture { focused = true }
+        .onReceive(NotificationCenter.default.publisher(for: .focusSearch)) { _ in lib.similarTo = nil; DispatchQueue.main.async { focused = true } }
     }
-    private func bring(_ what: Library.Bring) { desk.bring(lib.choose(what), lib: lib) }
 }
+
+private struct WordTools: View {
+    @EnvironmentObject var lib: Library
+    @ObservedObject private var kept = KeptStore.shared
+    var body: some View {
+        let word = lib.searchText.trimmingCharacters(in: .whitespaces)
+        if !word.isEmpty {
+            if !kept.isKept(word: word) { WordButton("KEEP WORD", size: 13) { kept.keep(word: word, from: "FIND") }.fixedSize().help("Put these words in Kept") }
+            WordButton("CLEAR", size: 13) { lib.searchText = "" }.fixedSize()
+        }
+    }
+}
+private struct BoxLook: ViewModifier {
+    @Environment(\.k) private var k
+    func body(content: Content) -> some View {
+        content.padding(.horizontal, 20 * k).frame(maxHeight: .infinity).background(Color.white).inkFrame(8).contentShape(Rectangle())
+    }
+}
+
+extension Notification.Name { static let focusSearch = Notification.Name("clipdisc.focusSearch") }
 
 @MainActor func toggle(_ v: String, in set: inout Set<String>) {
     if NSEvent.modifierFlags.contains(.command) {
         if set.contains(v) { set.remove(v) } else { set.insert(v) }
     } else {
         set = set == [v] ? [] : [v]
-    }
-}
-
-struct NoDisc: View {
-    @EnvironmentObject var lib: Library
-    @EnvironmentObject var desk: Desk
-    @Environment(\.k) private var k
-    @State private var volumes: [URL] = []
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18 * k) {
-            Text("No disc yet.").ink(46, bold: true)
-            HStack(spacing: 16 * k) {
-                SolidButton(title: "IMPORT A DISC", size: 22, height: 60, fill: false) { desk.bring(lib.choose(.disc), lib: lib) }
-                FrameButton(title: "PICK ONE BY ITS COVER", size: 22, height: 60, fill: false) { desk.covers = true }
-            }
-            ForEach(volumes, id: \.self) { v in WordButton("Open “\(v.lastPathComponent)”", size: 17) { desk.bring([v], lib: lib) } }
-            Text("A CD, a disc image, a folder, pictures, or an archive.org link dropped here all work.\nOriginals are only read, never changed.").ink(16.5)
-            Spacer(minLength: 0)
-        }
-        .padding(28 * k)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .inkFrame(3.4)
-        .onAppear { volumes = Library.insertedDiscs() }
     }
 }
 
@@ -417,7 +423,7 @@ struct Wall: View {
         let disc = digger.usesDisc ? lib.filtered : [], typed = lib.searchText.trimmingCharacters(in: .whitespaces)
         let key = [typed, lib.meaningQuery?.text ?? "", "\(lib.meaningFocus ?? -1)", lib.similarTo ?? "", lib.exploreMode.title, "\(lib.sidebar)", "\(lib.sortOrder)", "\(lib.shuffleSeed)",
                    lib.categories.sorted().joined(), digger.ticked.sorted().joined(), "\(digger.inside)", lib.rootURL?.path ?? "", lib.discTitle].joined(separator: "|")
-        let sign = "\(key)|\(lib.stamp)|\(digger.finds.count)|\(digger.finds.first?.item.id ?? "")|\(digger.busy)|\(digger.goal)"
+        let sign = "\(key)|\(lib.stamp)|\(digger.finds.count)|\(digger.finds.first?.item.id ?? "")|\(digger.busy)|\(digger.goal)|\(lib.exploreWords?.joined() ?? "-")"
         if let m = order.made, m.sign == sign { return m.slots }
         let out = lay(disc, key, typed)
         order.made = (sign, out)
@@ -427,9 +433,20 @@ struct Wall: View {
     private func lay(_ disc: [ClipItem], _ key: String, _ typed: String) -> [Slot] {
         func places(_ l: [ClipItem]) -> [Slot] { l.enumerated().map { Slot(id: $1.id, item: $1, at: $0) } }
         func room(_ n: Int) -> Slot { Slot(id: "waiting \(n)", dug: n) }
-        guard lib.similarTo == nil else { return places(order.arrange(key, lib.filtered)) }
+        if lib.similarTo != nil {       // what is known already, the best first, and then whatever is dug up for it
+            let first = lib.filtered, have = Set(first.map(\.id) + [lib.similarTo!]), looks = first.prefix(100).compactMap { digger.all[$0.id]?.look }
+            let dug = lib.exploreWords == nil ? [] : digger.finds.filter { f in !have.contains(f.item.id) && !(f.look.map { l in looks.contains { Dig.same($0, l) } } ?? false) }.map(\.item)
+            let fresh = Set(dug.map(\.id))
+            var out = places(order.arrange(key, first + dug)), n = 0
+            for i in out.indices where fresh.contains(out[i].id) { out[i].dug = n; n += 1 }
+            if lib.exploreWords == nil { return out + (0..<4).map { room($0) } }
+            if digger.busy { let end = out.count; out += (0..<max(4, digger.goal - digger.finds.count)).map { Slot(id: "waiting \(end + $0)", dug: digger.finds.count + $0) } }
+            return out
+        }
         var word: String?
-        if let f = lib.meaningFocus, let c = lib.meaningQuery?.concepts, f < c.count, let w = digger.words, w.count > 1 { word = c[f].label.lowercased() }
+        if let f = lib.meaningFocus, let w = digger.words, w.count > 1 {
+            if let c = lib.meaningQuery?.concepts, f < c.count { word = c[f].label.lowercased() } else if f < w.count { word = w[f] }
+        }
         if !typed.isEmpty {
             let here = Set(disc.map { "\($0.name)|\(order.size($0))" })
             let clear = disc.filter { !lib.onlyMaybe($0) }
@@ -488,8 +505,7 @@ struct Wall: View {
         VStack(alignment: .leading, spacing: 12 * k) {
             Text("Nothing here.").ink(34, bold: true)
             Text(digger.ticked.isEmpty && !digger.inside ? "Tick a pile to dig in." : digger.note != nil ? "Try another word, or tick another pile."
-                 : lib.searchText.isEmpty ? digger.inside ? "There are no pictures in it the app can read." : "This disc has no pictures the app can read." : "Try another word, or fewer.").ink(16.5)
-            if !lib.searchText.isEmpty { WordButton("SHOW EVERYTHING") { lib.resetFilters(); lib.sidebar = .all } }
+                 : lib.searchText.isEmpty ? digger.inside ? "There are no pictures in it the app can read." : "This disc has no pictures the app can read." : "Try another word, or fewer. CLEAR shows everything again.").ink(16.5)
         }
     }
 
@@ -598,9 +614,9 @@ struct ExploreMenu: View {
 }
 
 extension Library {
-    /// Only pictures on the open disc can lead to others; opposites also need search by meaning.
+    /// Any picture can lead to others. Only without search by meaning it has to be on the open disc, and there are no opposites.
     func canExplore(_ item: ClipItem, _ mode: Explore) -> Bool {
-        itemsByID[item.id] != nil && (mode == .looksLike || meaningReady)
+        meaningInstalled || (itemsByID[item.id] != nil && mode == .looksLike)
     }
 }
 
@@ -618,6 +634,10 @@ private struct LookHint: View {
                 }
             }
             Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: 3 * k) {
+                Text("Got your own?").ink(16.5, bold: true)
+                Text("Drop a disc, a folder or a file anywhere in this window.").ink(16.5).fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(20 * k)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -668,18 +688,7 @@ struct CloseLook: View {
                     WordButton("DETAILS", size: 12) { showInfo.toggle() }
                         .popover(isPresented: $showInfo, arrowEdge: .leading) { PictureInfo(item: item) }
                 }
-                if let r = lib.readings(item) {
-                    words("Shows", r.shows)
-                    if !r.ideas.isEmpty { words("Could mean", r.ideas) }
-                } else if item.page != nil || desk.home(of: item, lib) == nil {
-                    Text(item.id.hasPrefix("kept::") ? "Kept from \(item.container)" : item.page.map { p in (p.year.map { "\($0), " } ?? "") + "page \(p.leaf + 1)" } ?? item.container).ink(14).lineLimit(1).help(item.container)
-                }
-                if let d = desk.home(of: item, lib) {
-                    HStack(spacing: 12 * k) {
-                        Text("On the disc \(d)").ink(14).lineLimit(1).help(d)
-                        WordButton("LOOK INSIDE", size: 14.5) { desk.lookInside(item, lib: lib) }.fixedSize().help("Everything on this disc")
-                    }
-                }
+                about
                 HStack(spacing: 12 * k) {
                     let on = lib.isKept(item)
                     SolidButton(title: on ? "KEPT" : "KEEP") { lib.toggleKeep(item) }
@@ -692,25 +701,18 @@ struct CloseLook: View {
                     }
                 }
                 .padding(.vertical, 3 * k)
-                HStack(spacing: 0) {
+                HStack(spacing: 22 * k) {
+                    ForEach(Explore.allCases) { mode in
+                        let on = lib.similarTo == item.id && lib.exploreMode == mode
+                        WordButton(mode.title.uppercased(), on: on) { if on { lib.similarTo = nil } else { lib.explore(from: item, mode) } }
+                            .disabled(!lib.canExplore(item, mode)).help(mode.help)
+                    }
                     if let p = item.page {
-                        if p.cut != nil { WordButton("WHOLE PAGE", size: 12.5) { turn(p, 0) } }
-                        else { WordButton("CUT A PIECE", size: 12.5) { cutting = true }.help("Take just one picture from the page") }
-                        Spacer(minLength: 4)
-                        WordButton("BEFORE", size: 12.5) { turn(p, -1) }.disabled(p.leaf == 0).help("The page before")
-                        Spacer(minLength: 4)
-                        WordButton("AFTER", size: 12.5) { turn(p, 1) }.help("The page after")
-                        Spacer(minLength: 4)
-                        WordButton("WHOLE ISSUE", size: 12.5) { openIssue() }.help("Leaf through every page")
-                    } else {
-                        ForEach(Explore.allCases) { mode in
-                            let on = lib.similarTo == item.id && lib.exploreMode == mode
-                            WordButton(mode.title.uppercased(), on: on, size: 12.5) { if on { lib.similarTo = nil } else { lib.explore(from: item, mode) } }
-                                .disabled(!lib.canExplore(item, mode)).help(mode.help)
-                            if mode != Explore.allCases.last { Spacer(minLength: 4) }
-                        }
+                        if p.cut != nil { WordButton("WHOLE PAGE") { lib.selection = Digger.shared.add(p.turned(by: 0)).id } }
+                        else { WordButton("CUT A PIECE") { cutting = true }.help("Take just one picture from the page") }
                     }
                 }
+                .lineLimit(1)
                 Rule()
                 PrepBar(model: model, item: item)
             }
@@ -723,15 +725,30 @@ struct CloseLook: View {
         .onDisappear { model.stop() }
     }
 
-    private func turn(_ p: PageRef, _ n: Int) { lib.selection = Digger.shared.add(p.turned(by: n)).id }
-
-    /// Every word here is a search.
-    private func words(_ label: String, _ list: [String]) -> some View {
-        HStack(spacing: 10 * k) {
-            Text(label).ink(13)
-            ForEach(list.prefix(4), id: \.self) { w in WordButton(w, size: 13) { lib.similarTo = nil; lib.searchText = w }.help("Search for “\(w)”") }
+    /// One line: where it comes from, with the way in. Or, when you are in there already, what it shows.
+    @ViewBuilder private var about: some View {
+        if let p = item.page {
+            from((p.year.map { "\($0), " } ?? "") + "page \(p.leaf + 1)", item.container, "Leaf through every page of it") { openIssue() }
+        } else if let d = desk.home(of: item, lib) {
+            from((lib.home(of: item)?.disc).map(ArchiveOrg.isDisc) ?? true ? "On the disc \(d)" : "Part of \(d)", d, "Everything on this disc") { desk.lookInside(item, lib: lib) }
+        } else if let r = lib.readings(item) {
+            ViewThatFits(in: .horizontal) {
+                ForEach([6, 5, 4, 3, 2, 1], id: \.self) { n in
+                    HStack(spacing: 12 * k) {       // every word here is a search
+                        ForEach(Array((r.shows + r.ideas).prefix(n)), id: \.self) { w in WordButton(w, size: 13) { lib.similarTo = nil; lib.searchText = w }.help("Search for “\(w)”") }
+                    }
+                    .fixedSize()
+                }
+            }
+        } else {
+            Text(item.id.hasPrefix("kept::") ? "Kept from \(item.container)" : item.container).ink(14).lineLimit(1).help(item.container)
         }
-        .lineLimit(1)
+    }
+    private func from(_ what: String, _ whole: String, _ help: String, _ go: @escaping () -> Void) -> some View {
+        HStack(spacing: 12 * k) {
+            Text(what).ink(14).lineLimit(1).help(whole)
+            WordButton("LOOK INSIDE", action: go).fixedSize().help(help)
+        }
     }
 }
 

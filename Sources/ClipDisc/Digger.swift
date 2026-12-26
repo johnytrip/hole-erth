@@ -37,6 +37,15 @@ final class Dig: @unchecked Sendable {
     /// For measuring: every picture that was judged, with its meaning.
     var seenPicture: (@Sendable (CGImage, [Float], String) -> Void)?
 
+    /// Only pictures that look like this one.
+    var near: [Float]?
+    /// Measured: drawings of one thing are at 0.5 to 0.8, of different things at 0.2 to 0.45.
+    static let alike: Float = 0.52
+    private func close(_ v: [Float]?) -> Bool { near == nil || v == nil || MeaningModel.dot(v!, near!) >= Self.alike }
+    private let held = Atomic(false)
+    /// Rests while another wall is shown.
+    func hold(_ on: Bool) { held.set(on); cond.lock(); cond.broadcast(); cond.unlock() }
+
     init(piles: [Pile], words: [String], wanted: Int, onFind: @escaping @Sendable ([Find]) -> Void, onEnd: @escaping @Sendable (Bool) -> Void) {
         let words = words.isEmpty ? [""] : words
         var s: [Source] = []
@@ -97,7 +106,7 @@ final class Dig: @unchecked Sendable {
     private func next() -> Job? {
         cond.lock(); defer { cond.unlock() }
         while !stopped.get() {
-            if found + working < wanted {
+            if !held.get(), found + working < wanted {
                 refill()
                 // A few keep opening discs, so there is a choice; the rest fetch the smallest picture known so far.
                 if opening < (shots.isEmpty ? 8 : shots.count < 60 ? 4 : 0) {
@@ -177,7 +186,7 @@ final class Dig: @unchecked Sendable {
         guard !stopped.get(), let data = try? x.item.loadData(), let img = x.item.decode(data), min(img.width, img.height) >= 16,
               let look = Look(img), !look.isBlank else { return [] }
         let v = MeaningModel.shared?.embed(image: img)
-        guard shows(v, img, x.source.word, x.item.name, named: x.named), new(v) else { return [] }
+        guard shows(v, img, x.source.word, x.item.name, named: x.named), close(v), new(v) else { return [] }
         return [Find(item: x.item, word: x.source.word, pile: x.source.pile.id, score: 0, look: v)]
     }
 
@@ -220,7 +229,7 @@ final class Dig: @unchecked Sendable {
             let f = RemoteFile(url: ArchiveOrg.downloadURL(i.id, n), size: 0, date: i.year)
             guard let d = try? ArchiveOrg.data(f), let img = PageRef.decode(d) else { return [] }
             let v = MeaningModel.shared?.embed(image: img)
-            guard shows(v, img, s.word, i.title), new(v) else { return [] }
+            guard shows(v, img, s.word, i.title), close(v), new(v) else { return [] }
             let sized = RemoteFile(url: f.url, size: d.count, date: f.date)
             let item = ClipItem(id: "dug::\(i.id)/\(n)", area: "Images", source: .remote(sized), name: (n as NSString).lastPathComponent, container: [i.title, i.year].compactMap { $0 }.joined(separator: ", "),
                                 description: "", format: ImageFormat.guess(ext: (n as NSString).pathExtension.lowercased()) ?? .jpeg, width: 0, height: 0, colors: nil, frames: 1, subject: nil)
@@ -273,15 +282,16 @@ final class Dig: @unchecked Sendable {
             /// Judges the page or a piece of it; true if it is a picture.
             func judge(_ cut: PageRef.Cut?) -> Bool {
                 guard let img = cut.map({ page.cropping(to: $0.rect(page.width, page.height)) }) ?? page, let look = Look(img), !look.isBlank else { return false }
-                var score = Float(c.score) * 0.02, fits = word.isEmpty
+                var score = Float(c.score) * 0.02, fits = word.isEmpty, seen: [Float]?
                 if let model, let v = model.embed(image: img) {
+                    seen = v
                     let wordy = MeaningModel.dot(v, Self.wordyPage(model)), pictury = MeaningModel.dot(v, Self.picturePage(model))
                     log?(String(format: "    p%d%@ wordy %.3f pic %.3f fit %.3f", c.page.leaf + 1, cut == nil ? "" : " cut", wordy, pictury, match?.score(v).fit ?? 0))
                     if wordy > pictury + (cut == nil ? 0.03 : 0.045) { return false }
-                    if let match { score += match.score(v).fit; fits = match.shows(v) }
+                    if let match { score += match.score(v).fit; fits = match.shows(v) && close(v) }
                     seenPicture?(img, v, "\(base.issue) p\(c.page.leaf + 1)")
                 } else if cut == nil && c.page.text.count > 1500 && !pics.full { return false }
-                mine.append((Find(item: base.with(cut: cut).item, word: word, pile: s.pile.id, score: score), fits))
+                mine.append((Find(item: base.with(cut: cut).item, word: word, pile: s.pile.id, score: score, look: seen), fits))
                 return true
             }
             if !judge(nil) { for cut in pics.cuts.prefix(4) { _ = judge(cut) } }
@@ -399,6 +409,12 @@ final class Digger: ObservableObject {
     /// The word the wall is for; nil before the first dig.
     private(set) var words: [String]?
     private var known: [String: ClipItem] = [:]
+    /// Everything dug up since the app was opened, with what it looks like.
+    private(set) var all: [String: Dig.Find] = [:]
+    /// Walls you left, so that going back finds them as they were.
+    private struct Aside { let key: String, words: [String], run: Int, finds: [Dig.Find], goal: Int, opened: Int, note: String?, titlesOnly: Bool, busy: Bool, dig: Dig? }
+    private var aside: [Aside] = []
+    private var key = "", count = 0
     private var dig: Dig?
     private var run = 0
     private var wait: Task<Void, Never>?
@@ -411,15 +427,15 @@ final class Digger: ObservableObject {
     var piles: [Pile] { Pile.builtIn + own }
     var usesDisc: Bool { inside || ticked.contains(Pile.clipArt.id) }
     /// Only what you opened is on the wall; the piles wait.
-    var inside = false { didSet { if inside != oldValue { stop(); finds = []; note = nil } } }
+    var inside = false { didSet { if inside != oldValue { leave() } } }
     /// The covers are on the wall, so there is no digging for pictures.
     var resting = false
     var digging: [Pile] {
         if inside { return [] }
         return piles.filter { ticked.contains($0.id) && $0.id != Pile.clipArt.id }
-            + (usesDisc && clipArtOnline && !(words ?? []).isEmpty ? [Pile.clipArtDiscs, Pile.clipArtImages] : [])
+            + (usesDisc && clipArtOnline ? [Pile.clipArtDiscs, Pile.clipArtImages] : [])
     }
-    /// With a word, CLIP ART goes past the open disc to every clip art disc on archive.org. Tests of the shell stay off the net.
+    /// CLIP ART is every clip art disc on archive.org. Tests of the shell stay off the net.
     var clipArtOnline = true
     /// The archive.org disc that is open.
     var openDisc: String?
@@ -439,12 +455,12 @@ final class Digger: ObservableObject {
     @discardableResult func add(_ p: PageRef) -> ClipItem { let i = p.item; known[i.id] = i; return i }
 
     /// For tests and pictures of the screen: exactly these piles.
-    func only(_ ids: Set<String>) { ticked = ids; stop(); finds = [] }
+    func only(_ ids: Set<String>) { ticked = ids; stop(); finds = []; aside = [] }
 
     func tick(_ p: Pile, _ on: Bool) {
         if on { ticked.insert(p.id) } else { ticked.remove(p.id) }
         if remembers { UserDefaults.standard.set(Array(ticked), forKey: "piles") }
-        if p.id != Pile.clipArt.id || !(words ?? []).isEmpty { let w = words ?? []; words = nil; look(w, delay: 0.5) }
+        let w = words ?? []; look(w, delay: 0.5, near: near)
     }
 
     /// "rabbit, telephone" digs for each word; anything else is one phrase.
@@ -452,15 +468,25 @@ final class Digger: ObservableObject {
         text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.prefix(3).map { $0.lowercased() }
     }
 
-    func look(_ w: [String], delay: Double = 0.9, again: Bool = false) {
+    private var near: [Float]?
+
+    /// `near`: only what looks like this picture.
+    func look(_ w: [String], delay: Double = 0.9, near like: [Float]? = nil) {
+        if resting { leave(); return }
+        let piles = digging, now = ([w.joined(separator: ","), like.map { "\($0.prefix(4))" } ?? ""] + piles.map(\.id).sorted()).joined(separator: "|")
         // Return was pressed while the typing pause was still running: start now.
-        guard again || w != words || (delay == 0 && busy && dig == nil) else { return }
-        if resting { stop(); finds = []; return }       // when the pictures are back it starts anew
-        words = w
-        wait?.cancel(); dig?.stop(); dig = nil
-        run += 1
-        let me = run, piles = digging
-        finds = []; note = nil; titlesOnly = false; goal = 24; opened = 0
+        guard now != key || words == nil || (delay == 0 && busy && dig == nil) else { return }
+        leave()
+        words = w; key = now; near = like
+        if let n = aside.lastIndex(where: { $0.key == now }) {      // you were here before
+            let a = aside.remove(at: n)
+            run = a.run; finds = a.finds; goal = a.goal; opened = a.opened; note = a.note; titlesOnly = a.titlesOnly; busy = a.busy; dig = a.dig
+            dig?.hold(false)
+            return
+        }
+        count += 1; run = count
+        let me = run
+        goal = 24
         busy = !piles.isEmpty
         guard busy else { return }
         wait = Task { [weak self] in
@@ -471,7 +497,7 @@ final class Digger: ObservableObject {
                     guard me == self.run else { return }
                     // The picture comes onto the wall finished, not as an empty box.
                     let trim = UserDefaults.standard.object(forKey: "trimWhitespace") as? Bool ?? true
-                    for x in f { self.known[x.item.id] = x.item; _ = await ThumbnailCache.shared.thumbnail(for: x.item, trim: trim) }
+                    for x in f { self.known[x.item.id] = x.item; self.all[x.item.id] = x; _ = await ThumbnailCache.shared.thumbnail(for: x.item, trim: trim) }
                     guard me == self.run else { return }
                     self.finds += f
                 }
@@ -485,13 +511,28 @@ final class Digger: ObservableObject {
             })
             d.onTitlesOnly = { down in Task { @MainActor in if me == self.run { self.titlesOnly = down } } }
             d.skip = self.openDisc
+            d.near = like
             d.onOpened = { n in Task { @MainActor in if me == self.run { self.opened = n } } }
             self.dig = d
             d.start()
         }
     }
 
-    func stop() { wait?.cancel(); dig?.stop(); dig = nil; run += 1; busy = false; words = nil }
+    func stop() { wait?.cancel(); dig?.stop(); dig = nil; count += 1; run = count; busy = false; words = nil; key = "" }
+
+    /// Clears the wall. What was found, and the digging, wait in case you come back.
+    private func leave() {
+        wait?.cancel()
+        if let w = words, !finds.isEmpty {
+            dig?.hold(true)
+            aside.append(Aside(key: key, words: w, run: run, finds: finds, goal: goal, opened: opened, note: note, titlesOnly: titlesOnly, busy: busy && dig != nil, dig: dig))
+            if aside.count > 5 { aside.removeFirst().dig?.stop() }
+        } else { dig?.stop() }
+        dig = nil; count += 1; run = count; words = nil; key = ""; near = nil
+        finds = []; busy = false; note = nil; titlesOnly = false; opened = 0
+    }
+    /// Nothing to dig for.
+    func rest() { leave() }
 
     /// The wall was scrolled to its `n`th scanned picture.
     func reached(_ n: Int) { if busy, n + 24 > goal { goal = n + 24; dig?.want(goal) } }

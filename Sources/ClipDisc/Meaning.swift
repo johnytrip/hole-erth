@@ -149,7 +149,9 @@ final class MeaningModel: @unchecked Sendable {
         let config = MLModelConfiguration()
         config.computeUnits = .all
         imageModel = try MLModel(contentsOf: MeaningSetup.imageModelURL, configuration: config)
-        textModel = try MLModel(contentsOf: MeaningSetup.textModelURL, configuration: config)
+        // Words on the processor: the same answers, ready sooner. On the graphics chip macOS can crash when pictures are looked at meanwhile.
+        let words = MLModelConfiguration(); words.computeUnits = .cpuOnly
+        textModel = try MLModel(contentsOf: MeaningSetup.textModelURL, configuration: words)
         guard let (iName, iDesc) = imageModel.modelDescription.inputDescriptionsByName.first(where: { $0.value.type == .image }),
               let constraint = iDesc.imageConstraint,
               let iOut = imageModel.modelDescription.outputDescriptionsByName.first(where: { $0.value.type == .multiArray })?.key,

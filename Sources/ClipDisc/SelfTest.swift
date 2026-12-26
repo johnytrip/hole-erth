@@ -18,6 +18,7 @@ enum SelfTest {
         if let i = a.firstIndex(of: "--remote-timing"), a.count > i + 1 { remoteTiming(a[i + 1]); exit(0) }
         if let i = a.firstIndex(of: "--meaning-remote"), a.count > i + 3 { MainActor.assumeIsolated { meaningRemoteTest(link: a[i + 1], base: a[i + 2], query: a[i + 3]) }; exit(0) }
         if let i = a.firstIndex(of: "--disc-test"), a.count > i + 3 { MainActor.assumeIsolated { discTest(base: a[i + 1], id: a[i + 2], word: a[i + 3]) } }
+        if let i = a.firstIndex(of: "--explore-test"), a.count > i + 2 { MainActor.assumeIsolated { exploreTest(base: a[i + 1], out: a[i + 2]) } }
         if let i = a.firstIndex(of: "--look-test"), a.count > i + 1 { MainActor.assumeIsolated { lookTest(base: a[i + 1]) } }
         if let i = a.firstIndex(of: "--shell-test"), a.count > i + 1 { MainActor.assumeIsolated { shellTest(base: a[i + 1]) } }
         if let i = a.firstIndex(of: "--click-test"), a.count > i + 3 { MainActor.assumeIsolated { clickTest(disc: a[i + 1], base: a[i + 2], out: a[i + 3]) } }

@@ -131,7 +131,7 @@ struct PlaybackControls: View {
     }
 }
 
-/// How the picture leaves the app: cut out, enlarged sharply, one frame or all.
+/// How the picture leaves the app. How big and whether cut out is one word, with the choices behind it.
 struct PrepBar: View {
     @Environment(\.k) private var k
     @ObservedObject var model: PreviewModel
@@ -139,38 +139,47 @@ struct PrepBar: View {
     @AppStorage(Prep.cutoutKey) private var cutout = true
     @AppStorage(Prep.sizeKey) private var size = Prep.Size.x1.rawValue
     @State private var note: String?
+    @State private var choosing = false
 
     private var cuts: Bool { cutout && !item.isWholePage }
     private var options: Prep.Options { Prep.Options(cutout: cuts, size: Prep.Size(rawValue: size) ?? .x1) }
     private var frame: Int? { model.isAnimation ? model.frameIndex : nil }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9 * k) {
-            HStack(spacing: 0) {
-                if item.isWholePage { Text("WHOLE PAGE").ink(13, bold: true) }
-                else { TickBox(title: "CUT OUT", isOn: $cutout, size: 13).help("Background made see-through and cropped to the drawing") }
-                Spacer(minLength: 6)
-                HStack(spacing: 11 * k) {
-                    ForEach(Prep.Size.allCases) { s in WordButton(s.label, on: size == s.rawValue, size: 13) { size = s.rawValue } }
-                }
-                .help("Enlarge with sharp, square pixels. A3 is as big as fits A3 at 300 dpi.")
+        HStack(spacing: 14 * k) {
+            WordButton("TO PIXELMATOR", size: 13) {
+                if let cg = model.image { model.stop(); Pixelmator.send(item, image: cg, frame: frame) { n in flash(n) } }
             }
-            HStack(spacing: 14 * k) {
-                WordButton("COPY", size: 13) { if let cg = model.image { model.stop(); Prep.copy(cg, options); flash("Copied") } }
-                WordButton("SAVE", size: 13) { if let cg = model.image { model.stop(); Prep.save(cg, item: item, frame: frame) } }
-                    .help(model.isAnimation ? "Save this frame as PNG…" : "Save as PNG…")
-                if model.isAnimation {
-                    WordButton("ALL FRAMES", size: 13) { model.stop(); Prep.saveAllFrames(item) { n in flash("Saved \(n) frames") } }
-                        .help("Save every frame as its own PNG, lined up, next to the original file")
-                }
-                WordButton("TO PIXELMATOR", size: 13) {
-                    if let cg = model.image { model.stop(); Pixelmator.send(item, image: cg, frame: frame) { n in flash(n) } }
-                }
-                .help("Send it to Pixelmator Pro, as a new layer in the open document")
-                Spacer(minLength: 0)
-                Text(note ?? sizeText).ink(12).monospacedDigit().lineLimit(1)
+            .help("Send it to Pixelmator Pro, as a new layer in the open document")
+            WordButton("COPY", size: 13) { if let cg = model.image { model.stop(); Prep.copy(cg, options); flash("Copied") } }
+            WordButton("SAVE", size: 13) { if let cg = model.image { model.stop(); Prep.save(cg, item: item, frame: frame) } }
+                .help(model.isAnimation ? "Save this frame as PNG…" : "Save as PNG…")
+            Spacer(minLength: 0)
+            if let note { Text(note).ink(12).lineLimit(1) }
+            else {
+                WordButton(options.size.label + (cuts ? ", CUT OUT" : item.isWholePage ? ", WHOLE PAGE" : ""), size: 13) { choosing = true }
+                    .help("How big, and with or without its background")
+                    .popover(isPresented: $choosing, arrowEdge: .leading) { choices }
             }
         }
+    }
+
+    var choices: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("HOW BIG").ink(14, bold: true)
+            HStack(spacing: 16) { ForEach(Prep.Size.allCases) { s in WordButton(s.label, on: size == s.rawValue, size: 17) { size = s.rawValue } } }
+                .help("Enlarge with sharp, square pixels. A3 is as big as fits A3 at 300 dpi.")
+            Text(sizeText + " pixels").ink(14).monospacedDigit()
+            Rule()
+            if item.isWholePage { Text("A whole page isn’t cut out. Cut a piece first.").ink(14) }
+            else { TickBox(title: "CUT OUT", isOn: $cutout).help("Background made see-through and cropped to the drawing") }
+            if model.isAnimation {
+                WordButton("SAVE ALL FRAMES") { choosing = false; model.stop(); Prep.saveAllFrames(item) { n in flash("Saved \(n) frames") } }
+                    .help("Save every frame as its own PNG, lined up, next to the original file")
+            }
+        }
+        .padding(20).frame(width: 260, alignment: .leading)
+        .foregroundStyle(.black).background(Color.white).environment(\.k, 1)
     }
 
     private var sizeText: String {

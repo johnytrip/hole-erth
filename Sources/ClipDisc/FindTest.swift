@@ -55,7 +55,7 @@ extension SelfTest {
                 if let plain { try? FileManager.default.removeItem(at: plain) }
             }
         }
-        // Packed discs, as SAVE IT ON THIS MAC gets them
+        // Packed discs, as SAVE ON THIS MAC gets them
         for ext in ["zip", "7z"] {
             let dir = discs.appendingPathComponent("packed " + ext, isDirectory: true), pack = dir.appendingPathComponent("disc." + ext)
             try? FileManager.default.removeItem(at: dir); try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -136,22 +136,41 @@ extension SelfTest {
         check(UserDefaults.standard.stringArray(forKey: "lastFiles")?.count == 2 && UserDefaults.standard.string(forKey: "lastRoot") == nil, "they are remembered for tomorrow")
         step { desk.goBack(lib) }
         check(open() && lib.items.count == 1 && desk.inside, "GO BACK opens the picture from before again")
-        step { desk.bring([dir], lib: lib) }; check(open() && lib.items.count == 8 && lib.discTitle == "own things", "a folder")
-        let tomorrow = Library(); tomorrow.restoreLast(); spin(15) { !tomorrow.isScanning && !tomorrow.items.isEmpty }
-        check(tomorrow.items.count == 8, "and it is there after a restart")
-        step { desk.inside = false }; check(!dg.usesDisc, "OUT AGAIN: back to the ticked piles")
+        check(lib.placeName == "FILE" && lib.wayOut == "Close" && lib.facts == "A file on this Mac.", "its card says FILE, the way out is CLOSE")
+        step { desk.bring([dir], lib: lib) }; check(open() && lib.items.count == 8 && lib.discTitle == "own things" && lib.placeName == "FOLDER" && lib.ownFile == dir, "a folder")
+        let tomorrow = Library(), next = Desk(remembers: false); next.begin(tomorrow); spin(15) { !tomorrow.isScanning && !tomorrow.items.isEmpty }
+        check(tomorrow.items.count == 8 && next.inside && next.trail.isEmpty, "and it is there after a restart"); dg.inside = desk.inside
+        step { desk.goOut(lib) }; check(!dg.usesDisc && lib.opened == nil && lib.items.isEmpty && !desk.inside, "CLOSE: closed, and back to the ticked piles")
         step { lib.searchText = "owl" }
-        step { desk.covers = true }; check(dg.resting && !desk.inside, "covers on the wall: no digging for pictures")
+        step { desk.show(covers: true, lib) }; check(dg.resting && !desk.inside && lib.similarTo == nil, "whole issues on the wall: no digging for pictures")
         let n = desk.trail.count
-        step { desk.goBack(lib) }; check(!desk.covers && lib.searchText == "owl" && desk.trail.count == n - 1, "GO BACK from the covers to the pictures")
-        step { desk.goBack(lib) }; step { desk.goBack(lib) }; check(desk.inside && lib.opened == .place(dir), "and further, inside the folder")
-        desk.covers = true; desk.find(["moon"], lib: lib); check(!desk.covers && !desk.inside && lib.searchText == "moon", "a word from Kept is looked for everywhere")
+        step { desk.goBack(lib) }; check(!desk.covers && lib.searchText == "owl" && desk.trail.count == n - 1, "GO BACK from the whole issues to the pictures")
+        step { desk.goBack(lib) }; step { desk.goBack(lib) }; check(open() && desk.inside && lib.opened == .place(dir) && lib.items.count == 8, "and further, inside the folder")
+        step { desk.show(covers: true, lib) }; check(lib.opened == nil, "whole issues are chosen from outside"); desk.find(["moon"], lib: lib); check(!desk.covers && !desk.inside && lib.searchText == "moon", "a word from Kept is looked for everywhere")
         desk.lookInside("https://example.com/x", lib: lib); check(lib.errorMessage != nil && desk.fetching == nil, "a link to another site is refused"); lib.errorMessage = nil
         lib.closeDisc(); check(lib.opened == nil && UserDefaults.standard.stringArray(forKey: "lastFiles") == nil, "closing forgets it")
 
         check(Cover(id: "x", title: "X", year: "1995", what: "DISC", kind: .discs).sentence == "A disc from 1995." && Cover(id: "x", title: "X", year: nil, what: "ISSUE", kind: .pages).sentence == "An issue.", "covers say what they are")
         check(DiscScanner.commonFolder([URL(fileURLWithPath: "/a/b/c.png"), URL(fileURLWithPath: "/a/d/e.png")]).path == "/a", "files from two folders")
         dg.stop()
+
+        // Links in the box
+        desk.goOut(lib); desk.link = "https://archive.org/details/some-disc"
+        check(desk.waiting(lib) && !desk.inside && desk.fetching == nil, "a link in the box waits")
+        desk.goOut(lib); check(desk.link == nil, "and goes when you clear it")
+
+        // Dropping on the page
+        print("        AVIF, JPEG 2000 written:", write("d.avif", "public.avif"), write("e.jp2", "public.jpeg-2000"))
+        studio.newComposition()
+        let drops = ["a.psd", "b.heic", "c.svg", "d.webp", "turned.jpg", "zine.pdf", "d.avif", "e.jp2"].filter { FileManager.default.fileExists(atPath: file($0).path) }
+        PageDrop.files(drops.map { NSItemProvider(object: file($0) as NSURL) }, lib: lib, studio: studio)
+        spin(8) { studio.comp.layers.count >= drops.count }
+        check(studio.comp.layers.count == drops.count && drops.count >= 7, "files dropped on the page are on it: \(studio.comp.layers.count) of \(drops)")
+        let raw = NSItemProvider(); raw.suggestedName = "from a browser"
+        raw.registerDataRepresentation(forTypeIdentifier: "public.jpeg", visibility: .all) { done in done(try? Data(contentsOf: file("turned.jpg")), nil); return nil }
+        PageDrop.files([raw], lib: lib, studio: studio); spin(5) { studio.comp.layers.count > drops.count }
+        check(studio.comp.layers.count == drops.count + 1, "so is a picture dragged from another app")
+        StudioActions.addFile(file("letter.txt"), lib: lib, studio: studio); check(lib.errorMessage != nil, "what isn't a picture is said"); lib.errorMessage = nil
     }
 
     /// `--look-test <scratch>`: opens a disc, an issue, one page, a collection and something that isn't there, and fetches covers. Goes online.
@@ -167,6 +186,7 @@ extension SelfTest {
         dg.remembers = false; dg.only([])
         func go(_ l: String) -> Double { let t = Date(); desk.lookInside(l, lib: lib); spin(40) { desk.fetching == nil && !lib.isScanning }; return Date().timeIntervalSince(t) }
         var t = go("https://archive.org/details/html-clipart-CD")
+        check(desk.inside && desk.link == "https://archive.org/details/html-clipart-CD" && !desk.waiting(lib), "the link stays in the box")
         check(desk.inside && lib.items.count > 100, String(format: "a disc: %@, %d pictures in %.1f s", lib.discTitle, lib.items.count, t))
         t = go("archive.org/details/pyongyang_times_2021.08.21")
         check(desk.large?.issue == true && desk.large?.item.page?.leaf == 0 && lib.opened == .archive("html-clipart-CD"), String(format: "an issue opens over what was there, %.1f s", t)); desk.large = nil
@@ -202,6 +222,7 @@ extension SelfTest {
         guard let d = lib.remote else { print(at(), "FAIL  ", lib.errorMessage ?? "nothing opened"); exit(1) }
         print(at(), "“\(d.title)”: \(lib.items.count) pictures, \(d.inside) files on the disc, sealed \(d.sealed), kinds \(Dictionary(grouping: lib.items, by: \.format.rawValue).mapValues(\.count)), zips \(d.entries.filter { $0.path.lowercased().hasSuffix(".zip") }.count)")
         print("        ", d.entries.filter { $0.container != nil }.prefix(4).map(\.path))
+        print(at(), lib.filtered.count * 10 >= lib.items.count * 8 ? "ok    " : "FAIL  ", "the wall opens with \(lib.filtered.count) of \(lib.items.count), \(lib.sidebar), link \(desk.link ?? "-")")
         lib.lookThrough()
         spin(2) { lib.looking != nil }
         spin(45) { lib.looking == nil }

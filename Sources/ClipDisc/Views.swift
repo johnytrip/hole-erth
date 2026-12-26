@@ -43,21 +43,24 @@ enum AssetDrop {
 
 struct FlowLayout: Layout {
     var spacing: CGFloat = 6
+    var line: CGFloat?              // between the rows, when it isn't the same
+    var lastRight = false           // the last one stands at the right end of its row
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxW = proposal.width ?? 10_000
         var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0, width: CGFloat = 0
         for s in subviews {
             let sz = s.sizeThatFits(.unspecified)
-            if x > 0 && x + sz.width > maxW { x = 0; y += rowH + spacing; rowH = 0 }
+            if x > 0 && x + sz.width > maxW { x = 0; y += rowH + (line ?? spacing); rowH = 0 }
             x += sz.width + spacing; rowH = max(rowH, sz.height); width = max(width, x - spacing)
         }
-        return CGSize(width: min(width, maxW), height: y + rowH)
+        return CGSize(width: lastRight && proposal.width != nil ? maxW : min(width, maxW), height: y + rowH)
     }
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
-        for s in subviews {
+        for (n, s) in subviews.enumerated() {
             let sz = s.sizeThatFits(.unspecified)
-            if x > bounds.minX && x + sz.width > bounds.maxX { x = bounds.minX; y += rowH + spacing; rowH = 0 }
+            if x > bounds.minX && x + sz.width > bounds.maxX { x = bounds.minX; y += rowH + (line ?? spacing); rowH = 0 }
+            if lastRight && n == subviews.count - 1 { x = bounds.maxX - sz.width }
             s.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(sz))
             x += sz.width + spacing; rowH = max(rowH, sz.height)
         }

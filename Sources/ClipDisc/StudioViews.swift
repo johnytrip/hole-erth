@@ -25,13 +25,16 @@ enum StudioActions {
         lib.noteUsed(item.id)
     }
 
-    static func addFile(_ url: URL, studio: Studio, cell: GridRect?, at point: CGPoint?) {
-        guard let data = try? Data(contentsOf: url) else { return }
+    static func addFile(_ url: URL, lib: Library, studio: Studio, cell: GridRect? = nil, at point: CGPoint? = nil) {
+        guard let data = try? Data(contentsOf: url) else { lib.errorMessage = "“\(url.lastPathComponent)” can’t be read."; return }
+        addData(data, name: url.lastPathComponent, ext: url.pathExtension.lowercased(), key: url.path, lib: lib, studio: studio, cell: cell, at: point)
+    }
+    static func addData(_ data: Data, name: String, ext: String, key: String? = nil, lib: Library, studio: Studio, cell: GridRect? = nil, at point: CGPoint? = nil) {
         var cg: CGImage?
-        if let f = ImageFormat.sniff(data, ext: url.pathExtension.lowercased()) { cg = ImageDecoder.decode(data, format: f) }
+        if let f = ImageFormat.sniff(data, ext: ext) { cg = ImageDecoder.decode(data, format: f) }
         if cg == nil, let src = CGImageSourceCreateWithData(data as CFData, nil) { cg = CGImageSourceCreateImageAtIndex(src, 0, nil) }
-        guard let cg, let png = Imaging.pngData(cg) else { NSSound.beep(); return }
-        studio.place(AssetRef(key: "file|" + url.path, name: url.deletingPathExtension().lastPathComponent, itemID: nil), png: png, cell: cell, at: point)
+        guard let cg, let png = Imaging.pngData(cg) else { lib.errorMessage = "“\(name)” isn’t a kind of picture HOLE ERTH can read."; return }
+        studio.place(AssetRef(key: "file|" + (key ?? UUID().uuidString), name: (name as NSString).deletingPathExtension, itemID: nil), png: png, cell: cell, at: point)
         studio.inspecting = .layer
     }
 
@@ -159,7 +162,7 @@ struct PageCanvas: View {
             GeometryReader { g in
                 let o = g.frame(in: .named("canvas")).origin
                 ForEach(studio.selectedLayers) { l in
-                    SelectionHandles(layer: l, scale: scale, visible: CGRect(x: -o.x, y: -o.y, width: room.width, height: room.height), guides: $guides)
+                    SelectionHandles(layer: l, scale: scale, visible: CGRect(x: -o.x, y: -o.y, width: room.width, height: room.height), sheet: page, guides: $guides)
                 }
             }
             if comp.layers.isEmpty {
@@ -174,7 +177,7 @@ struct PageCanvas: View {
         }
         .frame(width: page.width, height: page.height)
         .coordinateSpace(name: "page")
-        .onDrop(of: [.clipAsset, .fileURL, .plainText], delegate: PageDrop(lib: lib, studio: studio, scale: scale, cell: $dropCell))
+        .onDrop(of: PageDrop.kinds, delegate: PageDrop(lib: lib, studio: studio, scale: scale, cell: $dropCell))
     }
 }
 
@@ -311,6 +314,7 @@ struct SelectionHandles: View {
     let layer: Layer
     let scale: Double
     let visible: CGRect
+    let sheet: CGSize
     @Binding var guides: (x: [Double], y: [Double])
     @State private var start: Layer?
     @State private var spin: (rotation: Double, angle: Double, spot: CGPoint)?
@@ -331,7 +335,7 @@ struct SelectionHandles: View {
                     handle(rotated(CGPoint(x: sx * w / 2, y: sy * h / 2), c))
                         .gesture(resize(corner: (sx, sy)))
                 }
-                let p = spin?.spot ?? Self.spot(w, h, rotation: layer.rotation, center: c, visible: visible)
+                let p = spin?.spot ?? Self.spot(w, h, rotation: layer.rotation, center: c, visible: visible, sheet: sheet)
                 Circle().fill(.white).overlay(Circle().strokeBorder(Color.black, lineWidth: 1.5))
                     .overlay(Image(systemName: "arrow.clockwise").font(.system(size: 7, weight: .bold)).foregroundStyle(Color.black))
                     .frame(width: 14, height: 14).contentShape(Circle().inset(by: -5)).position(rotated(p, c))
@@ -392,12 +396,13 @@ struct SelectionHandles: View {
     }
 
     /// Where the round handle goes, seen from the middle of the box before it is turned:
-    /// above it, or, when that is out of sight, below, right or left of it, or else inside.
-    static func spot(_ w: Double, _ h: Double, rotation: Double, center c: CGPoint, visible: CGRect) -> CGPoint {
+    /// above it, or, when that is off the sheet, below, right or left of it. With no room on the sheet it may stand beside the sheet, or else inside the box.
+    static func spot(_ w: Double, _ h: Double, rotation: Double, center c: CGPoint, visible: CGRect, sheet: CGSize) -> CGPoint {
         let a = rotation * .pi / 180, room = visible.insetBy(dx: 9, dy: 9)
         func turned(_ p: CGPoint) -> CGPoint { CGPoint(x: c.x + p.x * cos(a) - p.y * sin(a), y: c.y + p.x * sin(a) + p.y * cos(a)) }
         let sides = [CGPoint(x: 0, y: -h / 2 - 22), CGPoint(x: 0, y: h / 2 + 22), CGPoint(x: w / 2 + 22, y: 0), CGPoint(x: -w / 2 - 22, y: 0)]
-        if let p = sides.first(where: { room.contains(turned($0)) }) { return p }
+        let on = room.intersection(CGRect(origin: .zero, size: sheet).insetBy(dx: 7, dy: 7))
+        if let p = sides.first(where: { on.contains(turned($0)) }) ?? sides.first(where: { room.contains(turned($0)) }) { return p }
         guard room.width > 0, room.height > 0 else { return sides[0] }
         let t = turned(sides[0]), x = min(max(t.x, room.minX), room.maxX) - c.x, y = min(max(t.y, room.minY + 14), room.maxY) - c.y
         return CGPoint(x: x * cos(a) + y * sin(a), y: -x * sin(a) + y * cos(a))
@@ -444,6 +449,56 @@ struct LayerMenu: View {
 }
 
 struct PageDrop: DropDelegate {
+    static let kinds: [UTType] = [.clipAsset, .fileURL, .image, .url, .plainText, .item]
+
+    /// macOS often hands over a dropped file as what is in it (a PNG, a folder), not as its address.
+    private static func content(_ p: NSItemProvider) -> String? { p.registeredTypeIdentifiers.first { UTType($0).map { $0.conforms(to: .item) && !$0.conforms(to: .url) } ?? false } }
+    static func hasFile(_ p: NSItemProvider) -> Bool { p.canLoadObject(ofClass: URL.self) || content(p) != nil }
+
+    /// Where a dropped file or link is. A file that has no place of its own is copied to a temporary one.
+    static func url(of p: NSItemProvider) async -> URL? {
+        if p.canLoadObject(ofClass: URL.self) {
+            return await withCheckedContinuation { c in _ = p.loadObject(ofClass: URL.self) { u, _ in c.resume(returning: u) } }
+        }
+        guard let t = content(p) else { return nil }
+        return await withCheckedContinuation { c in
+            p.loadInPlaceFileRepresentation(forTypeIdentifier: t) { u, inPlace, _ in
+                guard let u, !inPlace else { c.resume(returning: u); return }
+                let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Dropped-" + UUID().uuidString, isDirectory: true), to = dir.appendingPathComponent(u.lastPathComponent)
+                do {
+                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    try FileManager.default.copyItem(at: u, to: to); c.resume(returning: to)
+                } catch { c.resume(returning: nil) }
+            }
+        }
+    }
+
+    /// Files from Finder, and pictures dragged out of other apps. Several land beside each other.
+    @discardableResult static func files(_ all: [NSItemProvider], lib: Library, studio: Studio, cell: GridRect? = nil, at point: CGPoint? = nil) -> Bool {
+        var n = 0
+        for p in all where !p.hasItemConformingToTypeIdentifier(UTType.clipAsset.identifier) {
+            let k = Double(n), spot = point.map { CGPoint(x: $0.x + k * 12, y: $0.y + k * 12) }, place = n == 0 ? cell : nil
+            if p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                _ = p.loadObject(ofClass: URL.self) { url, _ in
+                    guard let url else { return }
+                    Task { @MainActor in StudioActions.addFile(url, lib: lib, studio: studio, cell: place, at: spot) }
+                }
+                n += 1
+            } else if let t = p.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .image) == true }) {
+                let name = p.suggestedName ?? "Picture", ext = UTType(t)?.preferredFilenameExtension ?? ""
+                p.loadDataRepresentation(forTypeIdentifier: t) { d, _ in
+                    guard let d else { return }
+                    Task { @MainActor in StudioActions.addData(d, name: name, ext: ext, lib: lib, studio: studio, cell: place, at: spot) }
+                }
+                n += 1
+            } else if !p.canLoadObject(ofClass: String.self), content(p) != nil {       // old formats macOS doesn't call pictures, like WMF
+                Task { @MainActor in if let u = await url(of: p) { StudioActions.addFile(u, lib: lib, studio: studio, cell: place, at: spot) } }
+                n += 1
+            }
+        }
+        return n > 0
+    }
+
     let lib: Library
     let studio: Studio
     let scale: Double
@@ -461,7 +516,13 @@ struct PageDrop: DropDelegate {
         let point = mm(info)
         let target = cell
         cell = nil
-        if let p = info.itemProviders(for: [.clipAsset]).first {
+        return Self.take(info.itemProviders(for: Self.kinds), lib: lib, studio: studio, cell: target, at: point)
+    }
+
+    /// Whatever can go on the page: our own pictures and words, files, pictures and text from other apps.
+    static func take(_ all: [NSItemProvider], lib: Library, studio: Studio, cell target: GridRect? = nil, at point: CGPoint? = nil) -> Bool {
+        // macOS also offers Finder's files when asked for our own pictures, so look at what each one really carries.
+        if let p = all.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.clipAsset.identifier) }) {
             p.loadDataRepresentation(forTypeIdentifier: UTType.clipAsset.identifier) { data, _ in
                 guard let data else { return }
                 let id = String(decoding: data, as: UTF8.self)
@@ -472,14 +533,8 @@ struct PageDrop: DropDelegate {
             }
             return true
         }
-        if let p = info.itemProviders(for: [.fileURL]).first {
-            _ = p.loadObject(ofClass: URL.self) { url, _ in
-                guard let url else { return }
-                Task { @MainActor in StudioActions.addFile(url, studio: studio, cell: target, at: target == nil ? point : nil) }
-            }
-            return true
-        }
-        if let p = info.itemProviders(for: [.plainText]).first {        // words from another app
+        if files(all, lib: lib, studio: studio, cell: target, at: target == nil ? point : nil) { return true }
+        if let p = all.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) }) {        // words from another app
             _ = p.loadObject(ofClass: String.self) { t, _ in
                 guard let t else { return }
                 Task { @MainActor in studio.addSlogan(String(t.prefix(200)), at: point) }

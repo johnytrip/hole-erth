@@ -119,7 +119,7 @@ enum DiscScanner {
     /// Reads a picture's header to learn its real format, size and colours.
     static func probe(_ c: Candidate) -> ClipItem? {
         autoreleasepool {
-            let prefix: Int? = (c.ext == "fli" || c.ext == "flc" || c.size > 4_000_000 && !ImageFormat.readWhole.contains(c.ext)) ? 4096 : nil
+            let prefix: Int? = (c.ext == "fli" || c.ext == "flc" || c.size > 4_000_000 && !ImageFormat.readWhole.contains(c.ext) && !ImageFormat.more.contains(c.ext)) ? 4096 : nil
             guard let tmp = try? ItemProbe.load(c.source, prefix: prefix),
                   let fmt = ImageFormat.sniff(tmp, ext: c.ext),
                   let info = ImageDecoder.probe(tmp, format: fmt), max(info.width, info.height) <= (fmt == .psd ? 30_000 : 16384) else { return nil }

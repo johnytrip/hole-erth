@@ -43,7 +43,6 @@ struct ClipDiscApp: App {
     private var editingText: Bool { NSApp.keyWindow?.firstResponder is NSText }
 
     private func open(_ urls: [URL]) { desk.receive(urls, lib: library, studio: studio) }
-    private func bring(_ what: Library.Bring) { desk.place = .find; desk.bring(library.choose(what), lib: library) }
 
     var body: some Scene {
         WindowGroup("HOLE ERTH") {
@@ -59,7 +58,7 @@ struct ClipDiscApp: App {
                     if !delegate.pending.isEmpty { open(delegate.pending) } else if CommandLine.arguments.count > 1,
                         !CommandLine.arguments[1].hasPrefix("-") {
                         open([URL(fileURLWithPath: CommandLine.arguments[1])])
-                    } else { library.restoreLast() }
+                    } else { desk.begin(library) }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     studio.saveNow()
@@ -73,15 +72,9 @@ struct ClipDiscApp: App {
             // Shortcuts follow Pixelmator Pro where the two apps overlap.
             CommandGroup(replacing: .newItem) {
                 Button("New Page") { studio.newComposition(); desk.place = .page }.keyboardShortcut("n")
-                Button("Import a Disc…") { bring(.disc) }.keyboardShortcut("o")
-                Button("Import a Folder…") { bring(.folder) }
-                Button("Import a File…") { bring(.file) }.keyboardShortcut("i", modifiers: [.command, .shift])
+                Button("Import Your Own…") { desk.place = .find; desk.bring(library.choose(), lib: library) }.keyboardShortcut("o")
                 Divider()
                 Button("Import Page…") { ProjectExporter.importProject(studio: studio); desk.place = .page }
-                Divider()
-                Button("Close What Is Open") { library.closeDisc(); desk.inside = false }
-                    .keyboardShortcut("w", modifiers: [.command, .shift])
-                    .disabled(library.rootURL == nil)
             }
             CommandGroup(after: .saveItem) {
                 Button("Export…") { studio.showExport = true }
@@ -101,7 +94,7 @@ struct ClipDiscApp: App {
                 }.keyboardShortcut("c")
                 Button("Paste") {
                     if editingText { NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil) }
-                    else if let s = NSPasteboard.general.string(forType: .string), ArchiveOrg.link(s) != nil { desk.lookInside(s, lib: library) }
+                    else if let s = NSPasteboard.general.string(forType: .string), ArchiveOrg.link(s) != nil { desk.link = s.trimmingCharacters(in: .whitespacesAndNewlines); desk.place = .find }
                     else { studio.paste(); desk.place = .page }
                 }.keyboardShortcut("v")
                 Button("Select All") {
@@ -146,6 +139,15 @@ struct ClipDiscApp: App {
                 Divider()
                 Button("Clear the Search") { library.resetFilters() }.keyboardShortcut("r", modifiers: [.command, .option]).disabled(desk.place != .find)
             }
+            CommandMenu("Disc") {
+                // The disc, folder or files you are inside of. The same buttons are on its card.
+                Button("About What Is Open") { desk.place = .find; desk.about = true }.disabled(!desk.inside)
+                Button("Save on This Mac…") { library.keepOffline() }.disabled(!desk.inside || library.remote == nil || library.downloading != nil)
+                Button("See on archive.org") { if let r = library.remote { NSWorkspace.shared.open(r.pageURL) } }.disabled(!desk.inside || library.remote == nil)
+                Divider()
+                Button(library.wayOut) { desk.goOut(library) }
+                    .keyboardShortcut("w", modifiers: [.command, .shift]).disabled(library.rootURL == nil)
+            }
             CommandMenu("Arrange") {
                 Button("Bring Forward") { studio.bringForward() }.keyboardShortcut("]").disabled(studio.selection.isEmpty || !onPage)
                 Button("Bring to Front") { studio.bringToFront() }.keyboardShortcut("]", modifiers: [.command, .option]).disabled(studio.selection.isEmpty || !onPage)
@@ -173,8 +175,8 @@ struct ClipDiscApp: App {
                 Button("Think") { if desk.place == .think { desk.sheet = nil }; desk.place = .think }.keyboardShortcut("1")
                 Button("Find") { desk.place = .find }.keyboardShortcut("2")
                 Button("Page") { desk.place = .page }.keyboardShortcut("3")
-                Button("Pictures") { desk.covers = false; desk.place = .find }.keyboardShortcut("4").disabled(desk.place == .find && !desk.covers)
-                Button("Covers") { desk.covers = true; desk.place = .find }.keyboardShortcut("5").disabled(desk.place == .find && desk.covers)
+                Button("Pictures") { desk.show(covers: false, library) }.keyboardShortcut("4").disabled(desk.place == .find && !desk.covers)
+                Button("Whole Issues") { desk.show(covers: true, library) }.keyboardShortcut("5").disabled(desk.place == .find && desk.covers)
                 Button("Go Back") { desk.goBack(library) }.keyboardShortcut(.leftArrow, modifiers: [.command, .option]).disabled(desk.trail.isEmpty)
                 Button("Search") {
                     desk.place = .find

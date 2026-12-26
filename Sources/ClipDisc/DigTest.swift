@@ -110,3 +110,55 @@ extension SelfTest {
         desk.place = .page; show(ShellView(), size); spin(2); shot("piles-onpage")
     }
 }
+
+extension SelfTest {
+    /// `--explore-test <scratch> <folder>`: LOOKS LIKE, OPPOSITE OF, LOOK INSIDE and the ways back, from a picture dug up on archive.org. Off screen, goes online. `WORD` and `PILES` as above.
+    @MainActor static func exploreTest(base: String, out: String) {
+        setvbuf(stdout, nil, _IOLBF, 0)
+        AssetStore.overrideBase = URL(fileURLWithPath: base, isDirectory: true)
+        let keys = ["lastRoot", "lastRemote", "lastFiles", "currentComposition", "thumbnailSize"], saved = keys.map { UserDefaults.standard.object(forKey: $0) }
+        for k in keys.prefix(3) { UserDefaults.standard.removeObject(forKey: k) }
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.prohibited)
+        let env = ProcessInfo.processInfo.environment, word = env["WORD"] ?? "owl", size = NSSize(width: Double(env["W"] ?? "") ?? 1440, height: Double(env["H"] ?? "") ?? 900)
+        let lib = Library(), projects = ProjectStore(), studio = Studio(projects: projects), desk = Desk(remembers: false), dg = Digger.shared
+        dg.remembers = false; dg.only(Set((env["PILES"] ?? "clipart").split(separator: ",").map(String.init)))
+        var bad = 0
+        func check(_ ok: Bool, _ what: String) { print(ok ? "  ok    " : "  FAIL  ", what); if !ok { bad += 1 } }
+        func spin(_ s: Double, until done: () -> Bool = { false }) { let end = Date().addingTimeInterval(s); while Date() < end && !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) } }
+        let win = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        win.titlebarAppearsTransparent = true; win.setFrameOrigin(NSPoint(x: -30000, y: -30000))
+        let host = NSHostingView(rootView: ShellView().environmentObject(lib).environmentObject(studio).environmentObject(projects).environmentObject(desk))
+        desk.place = .find; lib.searchText = word
+        win.setContentSize(size); win.contentView = host; win.orderFrontRegardless()
+        try? FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+        func shot(_ name: String) {
+            guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
+            host.cacheDisplay(in: host.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out).appendingPathComponent(name + ".png"))
+        }
+        spin(25) { dg.finds.count >= 8 }
+        // The most ordinary one: closest to all the others.
+        let list = dg.finds, some = list.filter { desk.home(of: $0.item, lib) != nil }
+        func fit(_ x: Dig.Find) -> Float { list.reduce(0) { $0 + ($1.look.flatMap { a in x.look.map { MeaningModel.dot(a, $0) } } ?? 0) } }
+        guard let f = (some.isEmpty ? list : some).map({ ($0, fit($0)) }).max(by: { $0.1 < $1.1 })?.0 else { print("  FAIL   nothing found for", word); exit(1) }
+        let before = dg.finds.map(\.item.id)
+        lib.selection = f.item.id; spin(2); shot("1-find")
+        check(lib.itemsByID[f.item.id] == nil && Explore.allCases.allSatisfy { lib.canExplore(f.item, $0) }, "\(f.item.name) is on no open disc, and both buttons work")
+        lib.explore(from: f.item, .looksLike); spin(8) { lib.exploreWords != nil }; spin(22) { dg.finds.count >= 6 }; spin(1)
+        check(!(lib.exploreWords ?? []).isEmpty && lib.filtered.count + dg.finds.count > 3, "LOOKS LIKE: \(lib.exploreWords ?? []), \(lib.filtered.count) known and \(dg.finds.count) dug up"); shot("2-like")
+        lib.explore(from: f.item, .oppositeOf); spin(8) { lib.exploreWords != nil }; spin(22) { dg.finds.count >= 6 }; spin(1)
+        check(!(lib.exploreWords ?? []).isEmpty && lib.filtered.count + dg.finds.count > 0, "OPPOSITE OF: \(lib.exploreWords ?? []), \(lib.filtered.count) known and \(dg.finds.count) dug up"); shot("3-opposite")
+        lib.similarTo = nil; spin(0.5)
+        check(Array(dg.finds.map(\.item.id).prefix(before.count)) == before && lib.searchText == word, "BACK: the search is there as it was, \(dg.finds.count) pictures")
+        if let h = desk.home(of: f.item, lib) {
+            desk.lookInside(f.item, lib: lib); spin(20) { !lib.isScanning && !lib.items.isEmpty }; spin(3)
+            check(desk.inside && lib.selectedItem != nil && lib.items.count > 1 && desk.link != nil, "LOOK INSIDE \(h): \(lib.items.count) pictures, \(lib.selectedItem?.name ?? "none") picked, \(desk.link ?? "no link")"); shot("4-inside")
+            desk.goBack(lib); spin(1)
+            check(!desk.inside && lib.opened == nil && lib.searchText == word && Array(dg.finds.map(\.item.id).prefix(before.count)) == before, "GO BACK: the search again, with \(dg.finds.count) pictures"); shot("5-back")
+        } else { check(f.item.page != nil, "no LOOK INSIDE for \(f.item.id)") }
+        dg.stop()
+        for (k, v) in zip(keys, saved) { if let v { UserDefaults.standard.set(v, forKey: k) } else { UserDefaults.standard.removeObject(forKey: k) } }
+        print(bad == 0 ? "all fine" : "\(bad) FAILED"); exit(bad == 0 ? 0 : 1)
+    }
+}
