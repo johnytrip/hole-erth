@@ -903,7 +903,9 @@ extension Library {
             do {
                 var local: [URL] = []
                 for (n, f) in files.enumerated() {
-                    let name = f.url.lastPathComponent      // decoded already; decoding twice could turn %2F into a folder
+                    // Only the part after the last slash: an encoded one (%2F) is decoded here and must not lead out of the folder.
+                    let name = f.url.lastPathComponent.components(separatedBy: "/").last ?? ""
+                    if ["", ".", ".."].contains(name) { continue }
                     let dest = folder.appendingPathComponent(name)
                     local.append(dest)
                     remoteNote = "Downloading \(files.count > 1 ? "\(n + 1) of \(files.count)" : name)…"
