@@ -830,10 +830,18 @@ extension Library {
         }
     }
 
+    /// Symbolic links anywhere in a folder. The enumerator lists them but doesn't go through them.
+    nonisolated private static func links(in folder: URL) -> [URL] {
+        (FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isSymbolicLinkKey])?.compactMap { $0 as? URL } ?? [])
+            .filter { (try? $0.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true }
+    }
     /// Unpacks what was downloaded and returns the disc images in it.
     nonisolated static func unpack(_ files: [URL], in folder: URL) throws -> [URL] {
         let fm = FileManager.default, packs = files.filter { ["7z", "rar"].contains($0.pathExtension.lowercased()) || ($0.pathExtension.lowercased() == "zip" && files.count == 1) }
+        // A link left by one archive could lead the next one out of the folder: ditto follows links it finds. So none may be there, and none stays.
+        if !packs.isEmpty, !links(in: folder).isEmpty { throw ArchiveError("“\(folder.lastPathComponent)” in Downloads has links in it. Move that folder away and try again.") }
         for p in packs {
+            defer { for l in links(in: folder) { try? fm.removeItem(at: l) } }
             if p.pathExtension.lowercased() == "zip" { try ArchiveOrg.unzip(p, into: folder) } else { try ArchiveOrg.untar(p, into: folder) }
             try? fm.trashItem(at: p, resultingItemURL: nil)
         }
