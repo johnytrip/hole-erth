@@ -110,7 +110,7 @@ struct PreviewImage: View {
             } else if model.failed {
                 Text(page ? "No page here." : "This file can’t be read.").ink(16.5)
             } else {
-                Digging()
+                Digging(scale: 2)
             }
         }
     }
