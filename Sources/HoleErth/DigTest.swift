@@ -94,7 +94,7 @@ extension SelfTest {
         let whole = digger.add(p.with(cut: nil)); lib.selection = whole.id; spin(4); shot("piles-page")
         show(LargeViewer(item: f.item, issue: true), NSSize(width: 960, height: 740)); spin(9); shot("issue")
         show(LargeViewer(item: whole), NSSize(width: 960, height: 740)); spin(4); shot("big")
-        show(HStack(spacing: 0) { ForEach(0..<6, id: \.self) { n in Canvas { c, s in Digging.draw(&c, s, Double(n) / 6 + 0.08) }.frame(width: 84, height: 64).padding(20) } }.background(Color.white), NSSize(width: 744, height: 104)); spin(0.5); shot("digging")
+        show(HStack(spacing: 20) { ForEach([5, 15, 26, 40], id: \.self) { n in Image(decorative: Digging.frame(n)!, scale: 1) }; Digging(); Digging(scale: 0.5) }.padding(20).background(Color.white), NSSize(width: 700, height: 112)); spin(0.5); shot("digging")
         let full = (try? whole.loadData()).flatMap(PageRef.decode)
         print("whole page:", full.map { "\($0.width)×\($0.height)" } ?? "failed", "|", whole.container, "|", p.link)
         let c0 = Date(), found = p.preview().map { PictureFinder.find($0) }

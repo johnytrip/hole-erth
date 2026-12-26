@@ -277,7 +277,7 @@ struct SearchBox: View {
                 .textFieldStyle(.plain).ink(desk.link == nil && !desk.inside ? 28 : 18, bold: true).focused($focused)
                 .onSubmit { enter() }
             if desk.waiting(lib) {
-                if desk.fetching == nil { SolidButton(title: "OPEN IT", size: 15, height: 34, fill: false) { enter() }.fixedSize() } else { Digging().scaleEffect(0.5).frame(width: 40 * k, height: 34 * k) }
+                if desk.fetching == nil { SolidButton(title: "OPEN IT", size: 15, height: 34, fill: false) { enter() }.fixedSize() } else { Digging(scale: 0.5) }
                 WordButton("CLEAR", size: 13) { desk.link = desk.inside ? "" : nil }
             } else if desk.inside {
                 WordButton(lib.wayOut.uppercased(), size: 14.5) { desk.goOut(lib) }.fixedSize().help("Out of \(lib.placeWord), back to the piles")
@@ -352,7 +352,7 @@ struct Thumb: View {
                 } else if failed {
                     Text("?").ink(24, bold: true).foregroundStyle(Ink.faint)
                 } else if slow {
-                    Digging().scaleEffect(min(1, g.size.width / 100, g.size.height / 70))
+                    Digging(in: g.size)
                 }
             }
             .frame(width: g.size.width, height: g.size.height)
@@ -487,7 +487,7 @@ struct Wall: View {
             ZStack {
                 Color.white
                 if slots.isEmpty {
-                    if lib.isScanning || !settled { Digging() } else { nothing }
+                    if lib.isScanning || !settled { Digging(in: g.size, most: 2) } else { nothing }
                 } else {
                     wall(slots, cols, h)
                 }
@@ -522,7 +522,7 @@ struct Wall: View {
                             }
                             .onDisappear { order.visible.remove(item.id) }
                         } else {
-                            Digging()
+                            Digging(in: CGSize(width: h / 0.64, height: h))
                                 .frame(maxWidth: .infinity).frame(height: h).background(Color.white)
                                 .overlay(Rectangle().stroke(.black, lineWidth: max(1, 3 * k)))
                                 .onAppear { digger.reached(s.dug ?? 0) }

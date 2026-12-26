@@ -134,7 +134,7 @@ struct CoverWall: View {
             ZStack {
                 Color.white
                 if covers.list.isEmpty {
-                    if covers.busy { Digging() } else {
+                    if covers.busy { Digging(in: g.size, most: 2) } else {
                         VStack(alignment: .leading, spacing: 12 * k) {
                             Text("Nothing here.").ink(34, bold: true)
                             Text(covers.note ?? "Try another word, or tick another pile.").ink(16.5)
@@ -155,7 +155,7 @@ struct CoverWall: View {
                         cell(c, h).onAppear { if c.id == covers.list.suffix(cols * 2).first?.id || c.id == covers.list.last?.id { covers.next() } }
                     }
                     if covers.busy {
-                        ForEach(0..<cols, id: \.self) { _ in Digging().frame(maxWidth: .infinity).frame(height: h).overlay(Rectangle().stroke(.black, lineWidth: max(1, 3 * k))) }
+                        ForEach(0..<cols, id: \.self) { _ in Digging(in: CGSize(width: h / 0.78, height: h)).frame(maxWidth: .infinity).frame(height: h).overlay(Rectangle().stroke(.black, lineWidth: max(1, 3 * k))) }
                     }
                 }
             }

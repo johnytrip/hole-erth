@@ -22,7 +22,7 @@ struct FontList: View {
             }
             shelves.padding(.top, 10 * k).padding(.bottom, 9 * k)
             Rule(width: 4)
-            if book.families.isEmpty { Digging().frame(width: 90 * k, height: 60 * k).frame(maxWidth: .infinity).padding(.top, 40 * k) }
+            if book.families.isEmpty { Digging().frame(maxWidth: .infinity).padding(.top, 40 * k) }
             else if rows.isEmpty { empty.padding(.top, 22 * k) }
             else { list(rows, text, now) }
         }
