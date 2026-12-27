@@ -5,13 +5,21 @@ import CoreText
 
 // MARK: - Layered PSD
 
-/// A picture layer for a PSD: straight (not premultiplied) RGBA pixels at a position on the canvas.
+/// A picture layer for a PSD at a position on the canvas. It is packed at once: a large page has hundreds of megabytes of points,
+/// and keeping them for every layer would fill the memory.
 struct PSDLayer {
     var name: String
     var left: Int, top: Int, width: Int, height: Int
-    var rgba: [UInt8]          // width × height × 4, straight alpha
     var opacity: Double = 1
     var visible = true
+    /// Opacity, red, green, blue.
+    let channels: [Data]
+
+    /// `rgba`: width × height × 4, straight (not premultiplied) alpha.
+    init(name: String, left: Int, top: Int, width: Int, height: Int, rgba: [UInt8], opacity: Double = 1) {
+        self.name = name; self.left = left; self.top = top; self.width = width; self.height = height; self.opacity = opacity
+        channels = [3, 0, 1, 2].map { PSDWriter.rleChannel(rgba, width: width, height: height, offset: $0) }
+    }
 }
 
 /// Writes Photoshop documents with real layers. Pixelmator Pro, Photoshop, Affinity and Photopea open them.
@@ -32,17 +40,10 @@ enum PSDWriter {
         // Layers
         var info = Data()
         info.i16(Int16(layers.count))
-        var channelData: [[Data]] = []
         for l in layers {
             info.i32(Int32(l.top)); info.i32(Int32(l.left)); info.i32(Int32(l.top + l.height)); info.i32(Int32(l.left + l.width))
             info.u16(4)
-            var chans: [Data] = []
-            for (id, k) in [(-1, 3), (0, 0), (1, 1), (2, 2)] {
-                let c = rleChannel(l.rgba, width: l.width, height: l.height, offset: k)
-                chans.append(c)
-                info.i16(Int16(id)); info.u32(UInt32(c.count))
-            }
-            channelData.append(chans)
+            for (id, c) in zip([-1, 0, 1, 2], l.channels) { info.i16(Int16(id)); info.u32(UInt32(c.count)) }
             info.append(contentsOf: Array("8BIMnorm".utf8))
             info.append(UInt8(max(0, min(255, (l.opacity * 255).rounded()))))
             info.append(0)                              // clipping: base
@@ -59,7 +60,7 @@ enum PSDWriter {
             extra.append(contentsOf: Array("8BIMluni".utf8)); extra.u32(UInt32(uni.count)); extra.append(uni)
             info.u32(UInt32(extra.count)); info.append(extra)
         }
-        for chans in channelData { for c in chans { info.append(c) } }
+        for l in layers { for c in l.channels { info.append(c) } }
         if info.count % 2 != 0 { info.append(0) }
         var lm = Data()
         lm.u32(UInt32(info.count)); lm.append(info)
@@ -78,7 +79,7 @@ enum PSDWriter {
         return d
     }
 
-    private static func rleChannel(_ px: [UInt8], width: Int, height: Int, offset: Int) -> Data {
+    static func rleChannel(_ px: [UInt8], width: Int, height: Int, offset: Int) -> Data {
         var d = Data(); d.u16(1)
         var counts = Data(), rows = Data()
         for y in 0..<height {

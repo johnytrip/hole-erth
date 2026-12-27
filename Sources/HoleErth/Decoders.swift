@@ -88,6 +88,9 @@ struct ImageInfo {
 }
 
 enum ImageDecoder {
+    /// The most points an old picture may have (8192 × 8192). Its header can claim any size, and memory is set aside by it.
+    static let mostPoints = 1 << 26
+
     static func probe(_ d: Data, format: ImageFormat) -> ImageInfo? {
         switch format {
         case .pcx: return PCXDecoder.info(d)
@@ -174,12 +177,14 @@ enum Paper {
         let b = p.getBoxRect(.cropBox)
         return p.rotationAngle % 180 == 0 ? b.size : CGSize(width: b.height, height: b.width)
     }
-    static func size(_ d: Data) -> CGSize? { page(d).map { size($0) }.flatMap { $0.width >= 1 && $0.height >= 1 ? $0 : nil } }
+    /// A page can claim any size. Numbers this large are damage, and too much for an Int.
+    static func sane(_ s: CGSize) -> Bool { s.width >= 1 && s.height >= 1 && s.width < 1_000_000 && s.height < 1_000_000 }
+    static func size(_ d: Data) -> CGSize? { page(d).map { size($0) }.flatMap { sane($0) ? $0 : nil } }
 
     static func draw(_ d: Data) -> CGImage? {
         guard let p = page(d) else { return nil }
         let s = size(p)
-        guard s.width >= 1, s.height >= 1 else { return nil }
+        guard sane(s) else { return nil }
         let k = maxSide / max(s.width, s.height), w = max(1, Int((s.width * k).rounded())), h = max(1, Int((s.height * k).rounded()))
         guard let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                 bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
@@ -212,7 +217,7 @@ enum Paper {
 
 enum SVGPicture {
     private static func image(_ d: Data) -> NSImage? {
-        guard let i = NSImage(data: d), i.isValid, i.size.width > 0, i.size.height > 0, i.size.width.isFinite, i.size.height.isFinite else { return nil }
+        guard let i = NSImage(data: d), i.isValid, i.size.width > 0, i.size.height > 0, i.size.width < 1_000_000, i.size.height < 1_000_000 else { return nil }
         return i
     }
     static func size(_ d: Data) -> CGSize? { image(d)?.size }
@@ -258,7 +263,8 @@ enum PCXDecoder {
         let width = w(8) - w(4) + 1, height = w(10) - w(6) + 1
         let h = Header(version: Int(d[1]), bpp: Int(d[3]), planes: max(1, Int(d[65])),
                        bytesPerLine: w(66), width: width, height: height)
-        guard width > 0, height > 0, width < 8192, height < 8192, h.bytesPerLine > 0 else { return nil }
+        guard width > 0, height > 0, width < 8192, height < 8192, h.bytesPerLine > 0,
+              [1, 2, 4, 8].contains(h.bpp), h.planes <= 4, h.bytesPerLine * h.planes * height <= ImageDecoder.mostPoints * 4 else { return nil }
         return h
     }
 
@@ -349,7 +355,7 @@ final class FlicDecoder {
         guard d.count >= 128 else { return nil }
         let w = Int(d[8]) | Int(d[9]) << 8, h = Int(d[10]) | Int(d[11]) << 8
         let frames = Int(d[6]) | Int(d[7]) << 8
-        guard w > 0, h > 0 else { return nil }
+        guard w > 0, h > 0, w * h <= 1 << 24 else { return nil }        // these films are small; 4096 × 4096 is far more than any
         return ImageInfo(width: w, height: h, colors: 256, frames: max(1, frames))
     }
 
@@ -473,7 +479,7 @@ final class FlicDecoder {
                     }
                     op = Int(Int16(bitPattern: UInt16(word())))
                 }
-                guard y < h else { break }
+                guard y < h, op >= 0 else { break }     // still below zero: the film was cut off here
                 var x = 0
                 for _ in 0..<op {
                     x += byte()
@@ -527,7 +533,7 @@ enum ICODecoder {
             guard e + 16 <= b.count else { break }
             let w = b[e] == 0 ? 256 : Int(b[e]), h = b[e + 1] == 0 ? 256 : Int(b[e + 1])
             let bits = u16(e + 6), size = u32(e + 8), off = u32(e + 12)
-            guard off + size <= b.count, size > 0 else { continue }
+            guard off + size <= b.count, size >= 40 else { continue }      // no picture is smaller than its own header
             let score = w * h * 64 + max(bits, 1)
             if best == nil || score > best!.2 { best = (off, size, score) }
         }

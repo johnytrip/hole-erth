@@ -29,6 +29,8 @@ struct Slice: Hashable, Codable, Sendable {
         return out
     }
     func fetch() throws -> Data {
+        guard stride(from: 1, to: runs.count, by: 2).allSatisfy({ (0...ArchiveOrg.largest).contains(runs[$0]) }),
+              stride(from: 1, to: runs.count, by: 2).reduce(0, { $0 + runs[$1] }) <= ArchiveOrg.largest else { throw ArchiveError("This file is too large to fetch from inside a disc.") }
         var out = Data()
         for i in stride(from: 0, to: runs.count - 1, by: 2) where runs[i + 1] > 0 {
             let s = Slice.span(runs[i], runs[i + 1], raw: raw)
@@ -191,7 +193,7 @@ final class DiscImage {
             }
             return out
         }
-        var out: [File] = []
+        var out: [File] = [], seen = Set<Int>()       // a damaged floppy can have a folder inside itself
         func folder(_ b: [UInt8], _ path: String, _ depth: Int) throws {
             for p in stride(from: 0, to: b.count - 31, by: 32) {
                 if b[p] == 0 { break }
@@ -200,7 +202,7 @@ final class DiscImage {
                 func text(_ r: Range<Int>) -> String { (String(bytes: b[r], encoding: .isoLatin1) ?? "").trimmingCharacters(in: .whitespaces) }
                 let ext = text((p + 8)..<(p + 11)), name = text(p..<(p + 8)) + (ext.isEmpty ? "" : "." + ext), first = w(b, p + 26), d = w(b, p + 24)
                 if a & 0x10 != 0 {
-                    guard depth < 8 else { continue }
+                    guard depth < 8, seen.insert(first).inserted else { continue }
                     let r = runs(first, nil); var inside: [UInt8] = []
                     for i in stride(from: 0, to: r.count, by: 2) { inside += try read(r[i], r[i + 1]) }
                     try folder(inside, path + name + "/", depth + 1)
@@ -242,13 +244,14 @@ final class DiscImage {
     }
     private func hfsPlus(_ s: Int) throws -> [File] {
         let m = try read(s + 1024, 512), block = Self.be(m, 40, 4)
+        guard (512...(1 << 26)).contains(block) else { throw ArchiveError("Not a Macintosh disc.") }      // larger ones would run past what an Int holds
         return try catalog(plus: true, (0..<8).flatMap { [s + Self.be(m, 288 + $0 * 8, 4) * block, Self.be(m, 292 + $0 * 8, 4) * block] }, s, block)
     }
     private static func be(_ b: [UInt8], _ o: Int, _ n: Int) -> Int { o + n <= b.count ? (0..<n).reduce(0) { $0 << 8 | Int(b[o + $1]) } : 0 }
 
     /// Walks the disc's catalogue from its first leaf to its last.
     private func catalog(plus: Bool, _ where_: [Int], _ base: Int, _ block: Int) throws -> [File] {
-        guard block >= 512 else { throw ArchiveError("Not a Macintosh disc.") }
+        guard (512...(1 << 26)).contains(block) else { throw ArchiveError("Not a Macintosh disc.") }
         func at(_ offset: Int, _ n: Int) throws -> [UInt8] {
             var o = offset
             for i in stride(from: 0, to: where_.count, by: 2) { if o < where_[i + 1] { return try read(where_[i] + o, n) }; o -= where_[i + 1] }
@@ -321,8 +324,11 @@ final class DiscImage {
         let h = try FileHandle(forReadingFrom: from); defer { try? h.close() }
         guard let head = try h.read(upToCount: 4096), let raw = rawData(head) else { return nil }
         try h.seek(toOffset: 0)
-        let to = from.deletingPathExtension().appendingPathExtension("iso"), work = to.appendingPathExtension("part")
-        FileManager.default.createFile(atPath: work.path, contents: nil)
+        let fm = FileManager.default, stem = from.deletingPathExtension()
+        var to = stem.appendingPathExtension("iso"), n = 2
+        let work = to.appendingPathExtension(UUID().uuidString + ".part")
+        defer { try? fm.removeItem(at: work) }       // gone already when all went well
+        fm.createFile(atPath: work.path, contents: nil)
         let o = try FileHandle(forWritingTo: work)
         while let d = try h.read(upToCount: 2352 * 2048), !d.isEmpty {
             let n = d.count / 2352 * 2048
@@ -330,8 +336,16 @@ final class DiscImage {
             try o.write(contentsOf: p)
         }
         try o.close()
-        if from == to { try FileManager.default.trashItem(at: from, resultingItemURL: nil) }
-        try FileManager.default.moveItem(at: work, to: to)
+        // Another disc image may have that name already: it stays. If it is the same disc, saved before, one is enough.
+        while to != from, fm.fileExists(atPath: to.path) {
+            if fm.contentsEqual(atPath: work.path, andPath: to.path) { return to }
+            to = stem.deletingLastPathComponent().appendingPathComponent("\(stem.lastPathComponent) \(n).iso"); n += 1
+        }
+        if from == to {
+            var old: NSURL?
+            try fm.trashItem(at: from, resultingItemURL: &old)
+            do { try fm.moveItem(at: work, to: to) } catch { if let old { try? fm.moveItem(at: old as URL, to: from) }; throw error }
+        } else { try fm.moveItem(at: work, to: to) }
         return to
     }
 }
